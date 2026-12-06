@@ -21,6 +21,7 @@ PACKS = {
 MAP = {
     "arrow-right-left": (None, "transfer-horizontal-linear", "arrow-left-right-line"),
     "arrow-up-down": ("sort", "sort-linear", "arrow-up-down-line"),
+    "bell": ("bell", "bell-linear", "notification-3-line"),
     "blend": ("color-filter", None, "color-filter-line"),
     "check": ("check", None, "check-line"),
     "chevron-down": ("nav-arrow-down", "alt-arrow-down-linear", "arrow-down-s-line"),
@@ -32,6 +33,7 @@ MAP = {
     "circle-check": ("check-circle", "check-circle-linear", "checkbox-circle-line"),
     "circle-user-round": ("profile-circle", "user-circle-linear", "account-circle-line"),
     "clipboard-paste": ("paste-clipboard", "clipboard-linear", "clipboard-line"),
+    "clock": ("clock", "clock-circle-linear", "time-line"),
     "columns-3": ("view-columns-3", None, "layout-column-line"),
     "copy": ("copy", "copy-linear", "file-copy-line"),
     "disc-3": ("compact-disc", "vinyl-record-linear", "disc-line"),
@@ -100,6 +102,7 @@ MAP = {
     "sliders-horizontal": ("control-slider", "slider-horizontal-linear", "equalizer-line"),
     "smartphone": ("smartphone-device", "smartphone-linear", "smartphone-line"),
     "speaker": (None, "speaker-linear", "speaker-line"),
+    "sparkles": ("sparks", "stars-minimalistic-linear", "sparkling-line"),
     "square-plus": ("plus-square", "add-square-linear", "add-box-line"),
     "tablet": (None, "tablet-linear", "tablet-line"),
     "text-select": (None, "text-selection-linear", None),

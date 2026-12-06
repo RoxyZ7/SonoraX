@@ -35,6 +35,13 @@ const CONTENT_BINDING: &str = "html5_generate_content_po_token";
 const FLAGS_KEEP: Duration = Duration::from_secs(60 * 60);
 /// How long a failed reading of the flags stands before the page is tried again.
 const FLAGS_RETRY: Duration = Duration::from_secs(60);
+/// How long a player script that could not be read is taken as still current before YouTube
+/// is asked again which player it serves.
+const PLAYER_RECHECK: Duration = Duration::from_secs(10 * 60);
+/// How long a Premium stream waits for the solver before the track goes to a client that needs
+/// none. A solver kept in the cache starts in under a second, and preprocessing a new player
+/// script takes far longer than a listener waits for a track.
+const SOLVER_WAIT: Duration = Duration::from_secs(3);
 /// The url a pasted cookie is stored against. A `youtube.com` domain cookie stored here
 /// also matches `www.youtube.com`.
 const COOKIE_ORIGIN: &str = "https://music.youtube.com/";
@@ -68,12 +75,51 @@ impl std::fmt::Display for NetworkBlocked {
 
 impl std::error::Error for NetworkBlocked {}
 
+/// What the client knows about the deobfuscator: nothing yet, a running solver, or a player
+/// script that could not be read and when that was last checked.
+enum Deobf {
+    Idle,
+    Ready(Arc<crate::deobf::Solver>),
+    Unreadable(crate::deobf::Unreadable, Instant),
+}
+
+impl Deobf {
+    /// What every caller gets without starting anything: the running solver, or the failure
+    /// of a player script found unreadable less than `PLAYER_RECHECK` ago.
+    fn settled(&self) -> Option<Result<Arc<crate::deobf::Solver>>> {
+        match self {
+            Self::Ready(ready) => Some(Ok(ready.clone())),
+            Self::Unreadable(known, checked) if checked.elapsed() < PLAYER_RECHECK => {
+                Some(Err(known.clone().into()))
+            }
+            Self::Unreadable(..) | Self::Idle => None,
+        }
+    }
+}
+
+/// Fetches the current player script and starts a solver over it, skipping the player `known`
+/// names.
+async fn start_solver(
+    http: &reqwest::Client,
+    cache: Option<PathBuf>,
+    known: Option<&crate::deobf::Unreadable>,
+) -> Result<Arc<crate::deobf::Solver>> {
+    let script = crate::deobf::fetch(http, cache.as_deref(), known).await?;
+    let id = script.id.clone();
+    let started = Instant::now();
+    let solver = tokio::task::spawn_blocking(move || crate::deobf::Solver::start(script, cache))
+        .await
+        .context("the deobfuscator did not start")??;
+    log::debug!("deobf: player {id} ready in {:?}", started.elapsed());
+    Ok(Arc::new(solver))
+}
+
 pub struct YtMusic {
     pub(crate) http: reqwest::Client,
     pub(crate) stream_http: reqwest::Client,
     pub(crate) premium_misses: AtomicU8,
     visitor: RwLock<Option<String>>,
-    solver: RwLock<Option<std::sync::Arc<crate::deobf::Solver>>>,
+    solver: Arc<RwLock<Deobf>>,
     player_cache: Option<PathBuf>,
     authed: Option<Authed>,
     authuser: usize,
@@ -157,7 +203,7 @@ impl YtMusic {
             stream_http: build_stream_http(),
             premium_misses: AtomicU8::new(0),
             visitor: RwLock::new(None),
-            solver: RwLock::new(None),
+            solver: Arc::new(RwLock::new(Deobf::Idle)),
             player_cache: None,
             authed: None,
             authuser: 0,
@@ -330,6 +376,54 @@ impl YtMusic {
         Ok(value)
     }
 
+    /// Sends a signed-in GET to `url` as the YouTube Music web player, for a tracking ping whose
+    /// answer carries nothing to read. Fails for a guest and on any status but success.
+    pub(crate) async fn ping(&self, url: &str) -> Result<()> {
+        let authed = self
+            .authed
+            .as_ref()
+            .context("the session is not signed in")?;
+        let response = self
+            .as_music_page(authed, authed.http.get(url))?
+            .send()
+            .await
+            .context("cannot reach the tracking url")?;
+        let status = response.status();
+        if response.headers().contains_key(SET_COOKIE) {
+            authed.save();
+        }
+        if !status.is_success() {
+            bail!("the tracking url answered {status}");
+        }
+        Ok(())
+    }
+
+    /// Signs `request` with the account's cookies and the headers the YouTube Music page sends
+    /// with them. Fails when the cookies carry no SAPISID to sign with.
+    fn as_music_page(
+        &self,
+        authed: &Authed,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder> {
+        let origin = "https://music.youtube.com";
+        let authorization = authed
+            .authorization(origin)
+            .context("cookies have no SAPISID")?;
+        let mut request = request
+            .header("Origin", origin)
+            .header("X-Origin", origin)
+            .header("Referer", MUSIC_URL)
+            .header("User-Agent", Client::Music.user_agent())
+            .header("X-Youtube-Client-Name", Client::Music.id().to_string())
+            .header("X-Youtube-Client-Version", Client::Music.version())
+            .header("Authorization", authorization)
+            .header("X-Goog-AuthUser", self.authuser.to_string());
+        if let Some(page) = &self.page_id {
+            request = request.header("X-Goog-PageId", page);
+        }
+        Ok(request)
+    }
+
     /// Uploads `image` as a playlist thumbnail through Google's resumable upload protocol and
     /// answers the encrypted blob id `edit_playlist` attaches. Only a signed-in client can.
     pub(crate) async fn upload_playlist_image(&self, image: Vec<u8>) -> Result<String> {
@@ -337,25 +431,7 @@ impl YtMusic {
             .authed
             .as_ref()
             .context("uploading a thumbnail needs a signed-in account")?;
-        let origin = "https://music.youtube.com";
-        let signed = |request: reqwest::RequestBuilder| -> Result<reqwest::RequestBuilder> {
-            let authorization = authed
-                .authorization(origin)
-                .context("cookies have no SAPISID")?;
-            let mut request = request
-                .header("Origin", origin)
-                .header("X-Origin", origin)
-                .header("Referer", MUSIC_URL)
-                .header("User-Agent", Client::Music.user_agent())
-                .header("X-Youtube-Client-Name", Client::Music.id().to_string())
-                .header("X-Youtube-Client-Version", Client::Music.version())
-                .header("Authorization", authorization)
-                .header("X-Goog-AuthUser", self.authuser.to_string());
-            if let Some(page) = &self.page_id {
-                request = request.header("X-Goog-PageId", page);
-            }
-            Ok(request)
-        };
+        let signed = |request| self.as_music_page(authed, request);
 
         let started = signed(authed.http.post(THUMBNAIL_UPLOAD))?
             .header(
@@ -465,26 +541,52 @@ impl YtMusic {
         &self.http
     }
 
-    pub(crate) async fn solver(&self) -> Result<std::sync::Arc<crate::deobf::Solver>> {
-        if let Some(ready) = self.solver.read().await.clone() {
-            return Ok(ready);
+    /// The solver for the player YouTube serves now, started on first use.
+    ///
+    /// The start runs in a task of its own, so a caller that gives up waiting neither stops it
+    /// nor makes the next caller begin again. A player script that cannot be read fails every
+    /// caller at once with [`Unreadable`](crate::deobf::Unreadable) instead of being
+    /// preprocessed again. Once `PLAYER_RECHECK` has passed the next caller asks which player
+    /// is current, and only a new one is tried.
+    pub(crate) async fn solver(&self) -> Result<Arc<crate::deobf::Solver>> {
+        if let Some(settled) = self.solver.read().await.settled() {
+            return settled;
         }
-        let mut slot = self.solver.write().await;
-        if let Some(ready) = slot.clone() {
-            return Ok(ready);
-        }
+        let slot = self.solver.clone();
+        let http = self.http.clone();
         let cache = self.player_cache.clone();
-        let script = crate::deobf::fetch(&self.http, cache.as_deref()).await?;
-        let id = script.id.clone();
-        let started = std::time::Instant::now();
-        let solver =
-            tokio::task::spawn_blocking(move || crate::deobf::Solver::start(script, cache))
-                .await
-                .context("the deobfuscator did not start")??;
-        log::debug!("deobf: player {id} ready in {:?}", started.elapsed());
-        let solver = std::sync::Arc::new(solver);
-        *slot = Some(solver.clone());
-        Ok(solver)
+        tokio::spawn(async move {
+            let mut slot = slot.write_owned().await;
+            if let Some(settled) = slot.settled() {
+                return settled;
+            }
+            let known = match &*slot {
+                Deobf::Unreadable(known, _) => Some(known.clone()),
+                Deobf::Idle | Deobf::Ready(_) => None,
+            };
+            match start_solver(&http, cache, known.as_ref()).await {
+                Ok(solver) => {
+                    *slot = Deobf::Ready(solver.clone());
+                    Ok(solver)
+                }
+                Err(error) => {
+                    if let Some(unreadable) = error.downcast_ref::<crate::deobf::Unreadable>() {
+                        *slot = Deobf::Unreadable(unreadable.clone(), Instant::now());
+                    }
+                    Err(error)
+                }
+            }
+        })
+        .await
+        .context("the deobfuscator task died")?
+    }
+
+    /// The solver when it is ready within `SOLVER_WAIT`, for a caller with another way to play
+    /// the track. A start that takes longer goes on for the next caller.
+    pub(crate) async fn solver_soon(&self) -> Result<Arc<crate::deobf::Solver>> {
+        tokio::time::timeout(SOLVER_WAIT, self.solver())
+            .await
+            .context("the deobfuscator is still starting")?
     }
 
     pub(crate) async fn visitor(&self) -> String {

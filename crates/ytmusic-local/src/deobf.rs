@@ -11,6 +11,10 @@ const ASTRING: &str = include_str!("../assets/js/astring.js");
 const SOLVER: &str = include_str!("../assets/js/solver.js");
 
 const IFRAME_URL: &str = "https://www.youtube.com/iframe_api";
+/// The build of the player script the solver reads, as a path under `/s/player/{id}/`. yt-dlp
+/// reads the TV build, since the n function of the desktop one stopped solving outside a
+/// browser in November 2026.
+const VARIANT: &str = "tv-player-ias.vflset/tv-player-ias.js";
 const JS_STACK: usize = 16 * 1024 * 1024;
 const OS_STACK: usize = 64 * 1024 * 1024;
 const MEMORY: usize = 512 * 1024 * 1024;
@@ -29,13 +33,34 @@ struct Kept {
     sts: u32,
     bundle: String,
     code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unreadable: Option<String>,
 }
 
+/// A player script this solver cannot turn into working signature and n functions, and why.
+/// The same script fails the same way every time, so a caller that sees this should stop
+/// trying until YouTube names another player.
+#[derive(Clone, Debug)]
+pub struct Unreadable {
+    pub id: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "player {} cannot be read: {}", self.id, self.reason)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// What tells a cached solver apart: a short hash of the JavaScript that built it and of the
+/// player build it read. A cache written under another bundle is read as empty.
 fn bundle() -> &'static str {
     static BUNDLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         use sha1::{Digest as _, Sha1};
         let mut hasher = Sha1::new();
-        for source in [PRELUDE, MERIYAH, ASTRING, SOLVER] {
+        for source in [PRELUDE, MERIYAH, ASTRING, SOLVER, VARIANT] {
             hasher.update(source);
         }
         hasher.finalize()[..4]
@@ -134,6 +159,8 @@ fn serve(
     }
 }
 
+/// Builds the runtime that answers challenges for `script`. A script that does not yield a
+/// solver fails with [`Unreadable`], and the cache remembers that for the next start.
 fn prepare(script: &Script, cache: Option<&Path>) -> Result<rquickjs::Context> {
     match script.prepared {
         true => log::debug!("deobf: starting a quickjs runtime for the cached solver"),
@@ -146,7 +173,7 @@ fn prepare(script: &Script, cache: Option<&Path>) -> Result<rquickjs::Context> {
     runtime.set_max_stack_size(JS_STACK);
     runtime.set_memory_limit(MEMORY);
     let context = rquickjs::Context::full(&runtime).context("cannot build the js context")?;
-    context.with(|ctx| {
+    let installed = context.with(|ctx| {
         let sources = match script.prepared {
             true => [Some(("prelude", PRELUDE)), None, None, None],
             false => [
@@ -173,7 +200,7 @@ fn prepare(script: &Script, cache: Option<&Path>) -> Result<rquickjs::Context> {
                     .eval(PREPROCESS)
                     .map_err(|error| report(&ctx, error))
                     .context("cannot read the player script")?;
-                keep(cache, script, &solver);
+                keep(cache, script, &solver, None);
                 solver
             }
         };
@@ -186,12 +213,23 @@ fn prepare(script: &Script, cache: Option<&Path>) -> Result<rquickjs::Context> {
             .map_err(|error| report(&ctx, error))
             .context("cannot install the solver")?;
         Ok::<_, anyhow::Error>(())
-    })?;
+    });
+    if let Err(error) = installed {
+        let reason = format!("{error:#}");
+        keep(cache, script, "", Some(&reason));
+        return Err(Unreadable {
+            id: script.id.clone(),
+            reason,
+        }
+        .into());
+    }
     runtime.run_gc();
     Ok(context)
 }
 
-fn keep(cache: Option<&Path>, script: &Script, solver: &str) {
+/// Writes what came of `script` to the cache: its solver, or with `unreadable` the reason it
+/// has none.
+fn keep(cache: Option<&Path>, script: &Script, solver: &str, unreadable: Option<&str>) {
     let Some(path) = cache else {
         return;
     };
@@ -200,6 +238,7 @@ fn keep(cache: Option<&Path>, script: &Script, solver: &str) {
         sts: script.sts,
         bundle: bundle().to_string(),
         code: solver.to_owned(),
+        unreadable: unreadable.map(str::to_owned),
     };
     if let Err(error) = store(path, &kept) {
         log::warn!("deobf: cannot cache player {}: {error:#}", script.id);
@@ -251,7 +290,7 @@ unsafe extern "C" {
 }
 
 const PREPROCESS: &str = r#"
-var __prepared = jsc({
+var __prepared = jsc.default({
   type: "player",
   player: __player,
   requests: [],
@@ -318,9 +357,24 @@ const RUN: &str = r#"
 })()
 "#;
 
-pub async fn fetch(http: &reqwest::Client, cache: Option<&Path>) -> Result<Script> {
+/// The script of the player YouTube serves now, from the cache when it holds that player.
+///
+/// Fails with [`Unreadable`] without downloading anything when the player is the one `known`
+/// names, or one the cache recorded as unreadable.
+pub async fn fetch(
+    http: &reqwest::Client,
+    cache: Option<&Path>,
+    known: Option<&Unreadable>,
+) -> Result<Script> {
     let id = player_id(http).await?;
+    if let Some(known) = known.filter(|known| known.id == id) {
+        return Err(known.clone().into());
+    }
     if let Some(kept) = kept(cache, &id) {
+        if let Some(reason) = kept.unreadable {
+            log::debug!("deobf: the cache says player {id} cannot be read");
+            return Err(Unreadable { id, reason }.into());
+        }
         log::debug!(
             "deobf: player {id} read from the cache, {} bytes",
             kept.code.len()
@@ -332,7 +386,12 @@ pub async fn fetch(http: &reqwest::Client, cache: Option<&Path>) -> Result<Scrip
             prepared: true,
         });
     }
-    let url = format!("https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js");
+    download(http, id).await
+}
+
+/// Downloads the script of the player named `id` and reads its signature timestamp.
+async fn download(http: &reqwest::Client, id: String) -> Result<Script> {
+    let url = format!("https://www.youtube.com/s/player/{id}/{VARIANT}");
     let response = http
         .get(&url)
         .send()
@@ -438,6 +497,7 @@ mod tests {
             sts: 20675,
             bundle: bundle.into(),
             code: "var x=1".into(),
+            unreadable: None,
         };
         std::fs::write(path, serde_json::to_vec(&stored).expect("encodes")).expect("writes");
     }
@@ -545,5 +605,71 @@ mod tests {
             panic!("a non-player is an error");
         };
         assert!(format!("{error:#}").contains("unexpected structure"));
+        assert!(error.is::<Unreadable>());
+    }
+
+    #[test]
+    fn remembers_a_player_it_cannot_read() {
+        let path = std::env::temp_dir().join("ytmusic-player-unreadable.json");
+        let script = Script {
+            id: "broken".into(),
+            sts: 1,
+            code: "var x=1".into(),
+            prepared: false,
+        };
+        assert!(Solver::start(script, Some(path.clone())).is_err());
+        let found = kept(Some(&path), "broken").expect("the failure is cached");
+        assert!(
+            found
+                .unreadable
+                .is_some_and(|reason| reason.contains("unexpected structure"))
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    async fn live(id: &str) -> Solver {
+        let script = download(&reqwest::Client::new(), id.to_string())
+            .await
+            .expect("youtube serves the player script");
+        tokio::task::spawn_blocking(move || Solver::start(script, None))
+            .await
+            .expect("the deobfuscator thread joins")
+            .expect("the player script yields a solver")
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads a player script from youtube"]
+    async fn solves_a_player_with_prototype_helpers() {
+        let solved = live("92eef845")
+            .await
+            .solve(None, Some("rYKKd90cGmViBQaX"))
+            .await
+            .expect("the n parameter solves");
+        assert_eq!(solved.n.as_deref(), Some("3tU2ya-IJqhNt"));
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads the current player script from youtube"]
+    async fn solves_the_current_player() {
+        let http = reqwest::Client::new();
+        let id = player_id(&http)
+            .await
+            .expect("the iframe api names a player");
+        let signature: String = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+        let solved = live(&id)
+            .await
+            .solve(Some(&signature), Some("rYKKd90cGmViBQaX"))
+            .await
+            .expect("the current player solves");
+        let sig = solved.sig.expect("a signature comes back");
+        let n = solved.n.expect("an n parameter comes back");
+        assert!(
+            !sig.is_empty() && sig != signature,
+            "player {id} left the signature as it was"
+        );
+        assert!(
+            !n.is_empty() && n != "rYKKd90cGmViBQaX",
+            "player {id} left n as it was"
+        );
     }
 }

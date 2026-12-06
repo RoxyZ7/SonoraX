@@ -43,6 +43,242 @@ class Master:
             sys.exit("icons: master viewBox is not square")
         self.span = width
 
+        rect = svg.find(f"{ns}rect")
+        self.background = rect.get("fill") if rect is not None else "white"
+
+        self.bars = []
+        for path_el in svg.iterfind(f"{ns}path"):
+            match = re.fullmatch(
+                r"M(-?[\d.]+) (-?[\d.]+)V(-?[\d.]+)", path_el.get("d").strip()
+            )
+            if not match:
+                sys.exit(f"icons: unsupported path {path_el.get('d')!r}")
+            self.bars.append(tuple(float(n) for n in match.groups()))
+            self.foreground = path_el.get("stroke", "black")
+            self.stroke = float(path_el.get("stroke-width", 2))
+            self.cap = path_el.get("stroke-linecap", "round")
+
+        if not self.bars:
+            sys.exit("icons: master has no bars")
+
+    def glyph(self, stroke):
+        return "\n".join(
+            f'  <path d="M{x} {y0}V{y1}" stroke="{self.foreground}"'
+            f' stroke-width="{stroke:g}" stroke-linecap="{self.cap}"/>'
+            for x, y0, y1 in self.bars
+        )
+
+
+def stroke_for(pixels, master):
+    """Raises small glyphs to the optical minimum for their displayed size, before any Retina scaling.
+
+    The master stroke wins when it is already thicker, so bars never merge at small sizes.
+    """
+    for limit, width in OPTICAL_STROKE:
+        if pixels <= limit:
+            return max(width, master.stroke)
+    return master.stroke
+
+
+def squircle(side, radius, smoothing):
+    """Builds a square with smooth corners, keeping each corner within half its side."""
+    budget = side / 2
+    reach = (1 + smoothing) * radius
+    if reach > budget:
+        smoothing = budget / radius - 1
+        reach = budget
+
+    arc_measure = 90 * (1 - smoothing)
+    arc = math.sin(math.radians(arc_measure / 2)) * radius * math.sqrt(2)
+    alpha = (90 - arc_measure) / 2
+    beta = 45 * smoothing
+    span = radius * math.tan(math.radians(alpha / 2))
+    c = span * math.cos(math.radians(beta))
+    d = c * math.tan(math.radians(beta))
+    b = (reach - arc - c - d) / 3
+    a = 2 * b
+    ab = a + b
+    long = a + b + c
+    mid = b + c
+
+    def n(value):
+        return f"{value:.4f}"
+
+    return " ".join(
+        [
+            f"M{n(side - reach)} 0",
+            f"c{n(a)} 0 {n(ab)} 0 {n(long)} {n(d)}",
+            f"a{n(radius)} {n(radius)} 0 0 1 {n(arc)} {n(arc)}",
+            f"c{n(d)} {n(c)} {n(d)} {n(mid)} {n(d)} {n(long)}",
+            f"L{n(side)} {n(side - reach)}",
+            f"c0 {n(a)} 0 {n(ab)} {n(-d)} {n(long)}",
+            f"a{n(radius)} {n(radius)} 0 0 1 {n(-arc)} {n(arc)}",
+            f"c{n(-c)} {n(d)} {n(-mid)} {n(d)} {n(-long)} {n(d)}",
+            f"L{n(reach)} {n(side)}",
+            f"c{n(-a)} 0 {n(-ab)} 0 {n(-long)} {n(-d)}",
+            f"a{n(radius)} {n(radius)} 0 0 1 {n(-arc)} {n(-arc)}",
+            f"c{n(-d)} {n(-c)} {n(-d)} {n(-mid)} {n(-d)} {n(-long)}",
+            f"L0 {n(reach)}",
+            f"c0 {n(-a)} 0 {n(-ab)} {n(d)} {n(-long)}",
+            f"a{n(radius)} {n(radius)} 0 0 1 {n(arc)} {n(-arc)}",
+            f"c{n(c)} {n(-d)} {n(mid)} {n(-d)} {n(long)} {n(-d)}",
+            "Z",
+        ]
+    )
+
+
+def round_svg(master, pixels):
+    half = master.span / 2
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{master.span:g}"'
+        f' height="{master.span:g}" viewBox="0 0 {master.span:g} {master.span:g}">\n'
+        f'  <circle cx="{half:g}" cy="{half:g}" r="{half:g}"'
+        f' fill="{master.background}"/>\n'
+        f"{master.glyph(stroke_for(pixels, master))}\n"
+        f"</svg>\n"
+    )
+
+
+def squircle_svg(master, pixels):
+    """Draws the macOS icon with its Dock margin at the requested logical size."""
+    canvas = 1024.0
+    side = canvas * SQUIRCLE_FILL
+    inset = (canvas - side) / 2
+    scale = side / master.span
+    path = squircle(side, side * SQUIRCLE_RADIUS, SQUIRCLE_SMOOTHING)
+    glyph = master.glyph(stroke_for(pixels * SQUIRCLE_FILL, master))
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas:g}"'
+        f' height="{canvas:g}" viewBox="0 0 {canvas:g} {canvas:g}">\n'
+        f'  <g transform="translate({inset:g} {inset:g})">\n'
+        f'    <path d="{path}" fill="{master.background}"/>\n'
+        f'    <g transform="scale({scale:g})">\n'
+        f"{glyph}\n"
+        f"    </g>\n"
+        f"  </g>\n"
+        f"</svg>\n"
+    )
+
+
+def readme_svg(master):
+    """Draws the squircle edge to edge in the master's own viewBox, without the macOS margin."""
+    path = squircle(master.span, master.span * SQUIRCLE_RADIUS, SQUIRCLE_SMOOTHING)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{master.span:g}"'
+        f' height="{master.span:g}" viewBox="0 0 {master.span:g} {master.span:g}">\n'
+        f'  <path d="{path}" fill="{master.background}"/>\n'
+        f"{master.glyph(master.stroke)}\n"
+        f"</svg>\n"
+    )
+
+
+def template_svg(master):
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{master.span:g}"'
+        f' height="{master.span:g}" viewBox="0 0 {master.span:g} {master.span:g}">\n'
+        f"{master.glyph(max(TRAY_STROKE, master.stroke))}\n"
+        f"</svg>\n"
+    )
+
+
+def rounded_svg(master, pixels):
+    radius = master.span * WINDOWS_RADIUS
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{master.span:g}"'
+        f' height="{master.span:g}" viewBox="0 0 {master.span:g} {master.span:g}">\n'
+        f'  <rect width="{master.span:g}" height="{master.span:g}"'
+        f' rx="{radius:g}" ry="{radius:g}" fill="{master.background}"/>\n'
+        f"{master.glyph(stroke_for(pixels, master))}\n"
+        f"</svg>\n"
+    )
+
+
+def layer_svg(master):
+    """Draws the bars alone on the Icon Composer canvas, leaving the background to icon.json."""
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{ICON_CANVAS}"'
+        f' height="{ICON_CANVAS}" viewBox="0 0 {master.span:g} {master.span:g}">\n'
+        f"{master.glyph(master.stroke)}\n"
+        f"</svg>\n"
+    )
+
+
+def srgb(color):
+    """Converts a master color to the opaque sRGB string icon.json expects."""
+    hex_color = NAMED_COLORS.get(color, color).lstrip("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", hex_color):
+        sys.exit(f"icons: unsupported color {color!r}")
+    channels = ",".join(
+        f"{int(hex_color[i:i + 2], 16) / 255:.5f}" for i in (0, 2, 4)
+    )
+    return f"srgb:{channels},1.00000"
+
+
+def write_icon_bundle(master, path):
+    """Writes the Icon Composer bundle macOS 26 derives its dark, clear and tinted icons from.
+
+    Returns whether anything changed, since actool never compiles the same Assets.car twice.
+    """
+    background = {"solid": srgb(master.background)}
+    # actool swaps any dark background for its own system-dark, so only the glyph varies.
+    manifest = {
+        "fill": background,
+        "groups": [
+            {
+                "layers": [
+                    {
+                        "image-name": "glyph.svg",
+                        "name": "glyph",
+                        # Clear and tinted both draw the "tinted" variant, lit by luminance.
+                        "fill-specializations": [
+                            {"appearance": appearance, "value": background}
+                            for appearance in ("dark", "tinted")
+                        ],
+                    }
+                ],
+                "shadow": {"kind": "neutral", "opacity": 0.5},
+                "translucency": {"enabled": True, "value": 0.5},
+            }
+        ],
+        "supported-platforms": {"squares": ["macOS"]},
+    }
+    files = {
+        path / "icon.json": json.dumps(manifest, indent=2) + "\n",
+        path / "Assets" / "glyph.svg": layer_svg(master),
+    }
+    if all(
+        file.exists() and file.read_text(encoding="utf-8") == text
+        for file, text in files.items()
+    ):
+        return False
+
+    shutil.rmtree(path, ignore_errors=True)
+    (path / "Assets").mkdir(parents=True)
+    for file, text in files.items():
+        file.write_text(text, encoding="utf-8")
+    return True
+
+
+def compile_icon_bundle(bundle, workdir, target):
+    """Compiles the bundle with actool, which needs macOS and Xcode 26 or later."""
+    out = workdir / "actool"
+    out.mkdir()
+    subprocess.run(
+        [
+            "xcrun", "actool", str(bundle),
+            "--compile", str(out),
+            "--app-icon", bundle.stem,
+            "--include-all-app-icons",
+            "--platform", "macosx",
+            "--minimum-deployment-target", "11.0",
+            "--output-partial-info-plist", str(out / "partial.plist"),
+            "--errors", "--warnings",
+            "--output-format", "human-readable-text",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    shutil.copyfile(out / "Assets.car", target)
 
 def rasterize(svg_text, pixels, workdir, name):
     source = workdir / f"{name}.svg"

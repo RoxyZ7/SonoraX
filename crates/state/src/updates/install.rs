@@ -1,4 +1,6 @@
-use std::path::Path;
+#[cfg(not(target_os = "windows"))]
+use std::mem::DropGuard;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -6,6 +8,9 @@ use anyhow::{Context as _, Result};
 
 #[cfg(target_os = "windows")]
 const UNINSTALLER: &str = "unins000.exe";
+/// The uninstall entry Inno Setup writes for SonoraX's `AppId`, under the user or the machine.
+#[cfg(target_os = "windows")]
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{D0EE49E6-4F4A-4AA0-B126-96A2E22FFEA0}_is1";
 #[cfg(target_os = "windows")]
 const INSTALLER: &str = match cfg!(target_arch = "aarch64") {
     true => "SonoraX-Setup-arm64.exe",
@@ -37,11 +42,11 @@ pub(super) enum Install {
     Portable(std::path::PathBuf),
     /// An app bundle SonoraX can write beside, outside Homebrew and the Nix store.
     #[cfg(target_os = "macos")]
-    Bundle(std::path::PathBuf),
+    Bundle(PathBuf),
     /// An AppImage, replaced file for file.
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    AppImage(std::path::PathBuf),
-    /// A package manager or a portable copy, either of which SonoraX leaves alone.
+    AppImage(PathBuf),
+    /// A package manager copy, which SonoraX leaves alone.
     Managed,
 }
 
@@ -71,21 +76,79 @@ impl Install {
         }
     }
 
-    /// Puts the downloaded asset in place of the running copy and arranges for the new one to
-    /// start once this process has quit, which the caller does right after. Blocks on disk work
-    /// and, on macOS, on `hdiutil`.
-    pub(super) fn apply(&self, download: &Path) -> Result<()> {
+    /// Readies a downloaded asset beside what it replaces, so that [`Self::swap`] only has to
+    /// move it into place. Returns the path `swap` takes. The download is deleted once it is
+    /// no longer needed or the preparation fails. Blocks on disk work and, on macOS, on
+    /// `hdiutil`.
+    pub(super) fn prepare(&self, download: tempfile::TempPath) -> Result<PathBuf> {
         match self {
             #[cfg(target_os = "windows")]
-            Self::Setup => setup(download),
+            Self::Setup => download
+                .keep()
+                .map_err(std::io::Error::from)
+                .context("cannot keep the installer"),
             #[cfg(target_os = "windows")]
-            Self::Portable(exe) => portable(download, exe),
+            Self::Portable(_) => {
+                stage_portable(&download, &self.beside().context("no install directory")?)
+            }
             #[cfg(target_os = "macos")]
-            Self::Bundle(bundle) => swap_bundle(download, bundle),
+            Self::Bundle(_) => unpack_bundle(&download, &self.beside().context("no bundle")?),
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            Self::AppImage(image) => swap_image(download, image),
+            Self::AppImage(_) => stage_image(&download, &self.beside().context("no image")?),
             Self::Managed => anyhow::bail!("a package manager updates this copy of SonoraX"),
         }
+    }
+
+    /// Puts a prepared update in place of the running copy and arranges for the new one to
+    /// start once this process has quit, which the caller does right after. On Windows the
+    /// installer does both, and asks for elevation when Sonora was installed for all users.
+    pub(super) fn swap(&self, prepared: &Path) -> Result<()> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Setup => setup(prepared),
+            #[cfg(target_os = "windows")]
+            Self::Portable(exe) => portable(prepared, exe),
+            #[cfg(target_os = "macos")]
+            Self::Bundle(bundle) => swap_bundle(prepared, bundle),
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            Self::AppImage(image) => swap_image(prepared, image),
+            Self::Managed => anyhow::bail!("a package manager updates this copy of SonoraX"),
+        }
+    }
+
+    /// Where [`Self::prepare`] puts an update beside the running copy, which a preparation that
+    /// was abandoned part way can leave behind. `None` when preparing keeps the download where it
+    /// is.
+    pub(super) fn beside(&self) -> Option<PathBuf> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Portable(exe) => exe.parent().map(|dir| dir.join("SonoraX.update.exe")),
+            #[cfg(target_os = "macos")]
+            Self::Bundle(bundle) => Some(bundle.with_file_name(".SonoraX.app.update")),
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            Self::AppImage(image) => Some(image.with_file_name(".sonorax-update.AppImage")),
+            _ => None,
+        }
+    }
+
+    /// Prepares the downloaded asset and puts it in place at once.
+    pub(super) fn apply(&self, download: tempfile::TempPath) -> Result<()> {
+        let prepared = self.prepare(download)?;
+        self.swap(&prepared)
+    }
+}
+
+/// Deletes a file or a folder with everything in it. One that is already gone, or that another
+/// process still holds open, is left for a later launch to retry.
+pub(super) fn discard(path: &Path) {
+    let removed = match path.is_dir() {
+        true => std::fs::remove_dir_all(path),
+        false => std::fs::remove_file(path),
+    };
+    if let Err(error) = removed
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("updates: cannot delete {}: {error}", path.display());
     }
 }
 
@@ -105,20 +168,24 @@ fn detect() -> Install {
 }
 
 #[cfg(target_os = "windows")]
-fn portable(download: &Path, executable: &Path) -> Result<()> {
+fn stage_portable(download: &Path, staged: &Path) -> Result<PathBuf> {
+    std::fs::copy(download, staged).context("cannot stage the SonoraX update")?;
+    Ok(staged.to_path_buf())
+}
+
+#[cfg(target_os = "windows")]
+fn portable(staged: &Path, executable: &Path) -> Result<()> {
     use std::io::Write as _;
 
     let directory = executable
         .parent()
         .context("SonoraX has no install directory")?;
-    let staged = directory.join("SonoraX.update.exe");
-    std::fs::copy(download, &staged).context("cannot stage the SonoraX update")?;
     let script = std::env::temp_dir().join(format!("sonorax-update-{}.ps1", std::process::id()));
     let previous = directory.join("SonoraX.previous.exe");
     let mut file = std::fs::File::create(&script).context("cannot prepare the updater")?;
     writeln!(file, "$ErrorActionPreference = 'Stop'")?;
     writeln!(file, "$exe = '{}'", quote_path(executable))?;
-    writeln!(file, "$stage = '{}'", quote_path(&staged))?;
+    writeln!(file, "$stage = '{}'", quote_path(staged))?;
     writeln!(file, "$old = '{}'", quote_path(&previous))?;
     writeln!(file, "Start-Sleep -Seconds 2")?;
     writeln!(
@@ -180,7 +247,7 @@ fn detect() -> Install {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn detect() -> Install {
     let image = std::env::var_os("APPIMAGE")
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .filter(|image| image.is_file());
     match image {
         Some(image) if image.parent().is_some_and(writable) => Install::AppImage(image),
@@ -199,9 +266,89 @@ fn writable(folder: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
+/// Whether the running copy is the one installed for all users. The installer records each
+/// install's folder under the current user or under the machine, so the folder decides. A folder
+/// neither record names counts as shared when it sits under Program Files or this user cannot
+/// write to it.
+#[cfg(target_os = "windows")]
+fn for_everyone() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let Some(folder) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_path_buf()))
+    else {
+        return false;
+    };
+    let owns =
+        |root| install_location(root).is_some_and(|location| same_folder(&location, &folder));
+    if owns(HKEY_CURRENT_USER) {
+        return false;
+    }
+    if owns(HKEY_LOCAL_MACHINE) {
+        return true;
+    }
+    let shared = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|programs| folder.starts_with(programs));
+    shared || !writable(&folder)
+}
+
+/// The folder the installer recorded for SonoraX under `root`, read from its uninstall entry.
+#[cfg(target_os = "windows")]
+fn install_location(root: windows_sys::Win32::System::Registry::HKEY) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use windows_sys::Win32::System::Registry::{
+        RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
+
+    let wide = |text: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
+    };
+    let key = wide(UNINSTALL_KEY);
+    let value = wide("InstallLocation");
+    let mut buffer = vec![0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: both names are NUL-terminated and `size` is the buffer's length in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let length = buffer.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length],
+    )))
+}
+
+/// Compares two folders the way Windows does, ignoring case and a trailing separator.
+#[cfg(target_os = "windows")]
+fn same_folder(left: &Path, right: &Path) -> bool {
+    let plain = |path: &Path| {
+        path.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    plain(left) == plain(right)
+}
+
+/// Whether this user can create files in `folder`, found by making and deleting a probe file.
 #[cfg(target_os = "windows")]
 fn writable(folder: &Path) -> bool {
-    let probe = folder.join(format!(".sonorax-write-test-{}", std::process::id()));
+    let probe = folder.join(format!(".sonorax-write-{}", std::process::id()));
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -216,20 +363,32 @@ fn writable(folder: &Path) -> bool {
 }
 
 /// Runs the Inno Setup installer silently. It waits for SonoraX to quit, upgrades it and starts
-/// it again.
+/// it again. It is told which install to upgrade, since left to itself it picks whichever
+/// earlier install it finds first. An install for all users makes the installer ask for
+/// elevation.
 #[cfg(target_os = "windows")]
 fn setup(installer: &Path) -> Result<()> {
+    let scope = match for_everyone() {
+        true => "/ALLUSERS",
+        false => "/CURRENTUSER",
+    };
     Command::new(installer)
-        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1"])
+        .args([
+            "/SILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            scope,
+            "/relaunch=1",
+        ])
         .spawn()
         .context("cannot start the installer")?;
     Ok(())
 }
 
-/// Copies SonoraX.app off the disk image beside the running bundle, deletes the image, then
-/// trades the two bundles by renaming, so a failure part way leaves the old one where it was.
+/// Copies SonoraX.app off the disk image into `staged`, a hidden bundle beside the running one.
+/// Returns the hidden bundle.
 #[cfg(target_os = "macos")]
-fn swap_bundle(image: &Path, bundle: &Path) -> Result<()> {
+fn unpack_bundle(image: &Path, staged: &Path) -> Result<PathBuf> {
     let mount = tempfile::tempdir().context("cannot make a mount point")?;
     run(Command::new("/usr/bin/hdiutil")
         .args([
@@ -243,47 +402,60 @@ fn swap_bundle(image: &Path, bundle: &Path) -> Result<()> {
         .arg(image))
     .context("cannot open the disk image")?;
 
-    let staged = bundle.with_file_name(".SonoraX.app.update");
-    let copied = remove(&staged).and_then(|()| {
-        run(Command::new("/usr/bin/ditto")
-            .arg(mount.path().join("SonoraX.app"))
-            .arg(&staged))
-        .context("cannot copy the new version off the disk image")
-    });
-    if let Err(error) = run(Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-quiet"])
-        .arg(mount.path()))
-    {
-        log::warn!("updates: cannot eject the disk image: {error:#}");
-    }
-    copied?;
-    std::fs::remove_file(image).ok();
+    run(Command::new("/usr/bin/ditto")
+        .arg(mount.path().join("SonoraX.app"))
+        .arg(*staged))
+    .context("cannot copy the new version off the disk image")?;
+    let staged = DropGuard::dismiss(staged);
+    Ok(staged.to_path_buf())
+}
 
+/// Trades the running bundle for the unpacked one by renaming, so a failure part way leaves the
+/// old one where it was, then schedules the new one to open.
+#[cfg(target_os = "macos")]
+fn swap_bundle(staged: &Path, bundle: &Path) -> Result<()> {
+    if !staged.is_dir() {
+        anyhow::bail!("the unpacked update is gone");
+    }
     let retired = bundle.with_file_name(".SonoraX.app.old");
     remove(&retired)?;
     std::fs::rename(bundle, &retired).context("cannot move the old version aside")?;
-    if let Err(error) = std::fs::rename(&staged, bundle) {
-        std::fs::rename(&retired, bundle).ok();
-        return Err(error).context("cannot put the new version in place");
-    }
+    let retired = DropGuard::new(retired, |retired: PathBuf| {
+        if let Err(error) = std::fs::rename(&retired, bundle) {
+            log::error!(
+                "updates: cannot restore the old version from {}: {error}",
+                retired.display()
+            );
+        }
+    });
+    std::fs::rename(staged, bundle).context("cannot put the new version in place")?;
+    let retired = DropGuard::dismiss(retired);
     if let Err(error) = remove(&retired) {
         log::warn!("updates: cannot delete the old version: {error:#}");
     }
     relaunch(Command::new("/usr/bin/open").arg(bundle))
 }
 
-/// Writes the new image beside the old one and renames it over. The running image survives,
-/// since its file stays open under the old inode.
+/// Copies the new image into `staged`, a hidden, executable file beside the old one, so the
+/// later rename stays on one filesystem. Returns the hidden file.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn swap_image(download: &Path, image: &Path) -> Result<()> {
+fn stage_image(download: &Path, staged: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let staged = image.with_file_name(".sonora-update.AppImage");
-    std::fs::copy(download, &staged).context("cannot copy the new AppImage beside the old")?;
-    std::fs::remove_file(download).ok();
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+    let staged = DropGuard::new(staged, |staged| {
+        std::fs::remove_file(staged).ok();
+    });
+    std::fs::copy(download, *staged).context("cannot copy the new AppImage beside the old")?;
+    std::fs::set_permissions(*staged, std::fs::Permissions::from_mode(0o755))
         .context("cannot make the new AppImage executable")?;
-    std::fs::rename(&staged, image).context("cannot put the new AppImage in place")?;
+    Ok(DropGuard::dismiss(staged).to_path_buf())
+}
+
+/// Renames the staged image over the old one and schedules it to start. The running image
+/// survives, since its file stays open under the old inode.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn swap_image(staged: &Path, image: &Path) -> Result<()> {
+    std::fs::rename(staged, image).context("cannot put the new AppImage in place")?;
     let mut start = Command::new(image);
     for variable in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
         start.env_remove(variable);
