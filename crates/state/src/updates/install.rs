@@ -402,6 +402,20 @@ fn unpack_bundle(image: &Path, staged: &Path) -> Result<PathBuf> {
         .arg(image))
     .context("cannot open the disk image")?;
 
+    let mount = DropGuard::new(mount, |mount: tempfile::TempDir| {
+        if let Err(error) = run(Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(mount.path()))
+        {
+            log::warn!("updates: cannot eject the disk image: {error:#}");
+        }
+    });
+    remove(staged)?;
+    let staged = DropGuard::new(staged, |staged| {
+        if let Err(error) = remove(staged) {
+            log::warn!("updates: cannot clean up the partial bundle: {error:#}");
+        }
+    });
     run(Command::new("/usr/bin/ditto")
         .arg(mount.path().join("SonoraX.app"))
         .arg(*staged))
