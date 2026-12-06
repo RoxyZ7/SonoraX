@@ -5,49 +5,6 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.50.31] - 2026-11-28
-
-### Added
-
-- Mini player Glass Card treatment when translucent mode is enabled, with top specular border highlight and soft shadow.
-- Smooth reticle glide (`reticle_glide`), glowing edge wake fade, and 4-point star nodes (`✦`) with triangulated constellation meshes in fullscreen Constellation mode.
-- Vocal-band DSP filtering (`180 Hz` high-pass, `2.6 kHz` presence boost, `6.2 kHz` low-pass), Whisper DTW (`-dtw small`), Thai UTF-8 BPE recovery, phonetic homophone matching, global offset estimation, and PCM vocal-onset snapping for Auto sync lyrics.
-
-### Changed
-
-- Constellation lyrics use `estimated_line_end`, Thai syllable weighting (`spoken_units`), and `CONSTELLATION_LEAD` / `DTW_LEAD_MS` alignment so words land on the vocal beat.
-- YouTube Music playback uses IPv4-bound `reqwest` clients with explicit connect/read timeouts, an HTTP/1.1 stream client for `googlevideo.com`, per-client step timeouts, and cached fallback reuse.
-
-### Fixed
-
-- Automatically synced constellation words no longer lag behind Thai or English vocals.
-- The signed-out welcome screen opens without duplicate accessibility nodes.
-- YouTube Music `stream metadata timed out` stalls are avoided by switching clients promptly when a route stalls.
-
-## [0.50.3] - 2026-11-22
-
-### Added
-
-- Create Navidrome smart playlists and edit their rules in SonoraX.
-- Sort liked songs, albums and artists by the date they were liked.
-- See the playing song and artist in the Windows taskbar preview and Alt+Tab.
-- Choose a wider page layout, turn off taskbar progress, and show or hide the Linux window with a tray click.
-- Use the mouse side buttons to go back and forward on Windows.
-
-### Changed
-
-- Word-synced lyrics are prioritized by default, and the fullscreen player transitions with fewer visual layers.
-
-### Fixed
-
-- Apple Music library matches play using the correct catalog and library IDs; empty albums no longer appear.
-- YouTube Music reports blocked networks clearly and loads every followed artist.
-- Playback advances correctly between local files and streaming tracks, and Soloist repeat, queue and radio behavior is fixed.
-- Windows audio decoding stays responsive under load, and the fullscreen timer can show remaining time.
-- Deezer Family profile sign-in, local and Apple playlist creation, local cover art, and long Ogg playback work reliably.
-- Linux window blur remains available at full opacity.
-- The quick search field stays open while selecting a result, and the fullscreen cover animation is smoother.
-
 ## [0.52.0] - 2026-12-05
 
 ### Added
@@ -125,6 +82,49 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - YouTube Music goes through a SOCKS proxy set in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` too, instead of failing to load.
 - An internet radio station plays for as long as you listen, where it used to stop after a few hours.
 - A song paused in its last seconds with nothing queued after it plays on when you resume it, instead of staying stuck.
+
+## [0.50.31] - 2026-11-28
+
+### Added
+
+- Mini player Glass Card treatment when translucent mode is enabled, with top specular border highlight and soft shadow.
+- Smooth reticle glide (`reticle_glide`), glowing edge wake fade, and 4-point star nodes (`✦`) with triangulated constellation meshes in fullscreen Constellation mode.
+- Vocal-band DSP filtering (`180 Hz` high-pass, `2.6 kHz` presence boost, `6.2 kHz` low-pass), Whisper DTW (`-dtw small`), Thai UTF-8 BPE recovery, phonetic homophone matching, global offset estimation, and PCM vocal-onset snapping for Auto sync lyrics.
+
+### Changed
+
+- Constellation lyrics use `estimated_line_end`, Thai syllable weighting (`spoken_units`), and `CONSTELLATION_LEAD` / `DTW_LEAD_MS` alignment so words land on the vocal beat.
+- YouTube Music playback uses IPv4-bound `reqwest` clients with explicit connect/read timeouts, an HTTP/1.1 stream client for `googlevideo.com`, per-client step timeouts, and cached fallback reuse.
+
+### Fixed
+
+- Automatically synced constellation words no longer lag behind Thai or English vocals.
+- The signed-out welcome screen opens without duplicate accessibility nodes.
+- YouTube Music `stream metadata timed out` stalls are avoided by switching clients promptly when a route stalls.
+
+## [0.50.3] - 2026-11-22
+
+### Added
+
+- Create Navidrome smart playlists and edit their rules in SonoraX.
+- Sort liked songs, albums and artists by the date they were liked.
+- See the playing song and artist in the Windows taskbar preview and Alt+Tab.
+- Choose a wider page layout, turn off taskbar progress, and show or hide the Linux window with a tray click.
+- Use the mouse side buttons to go back and forward on Windows.
+
+### Changed
+
+- Word-synced lyrics are prioritized by default, and the fullscreen player transitions with fewer visual layers.
+
+### Fixed
+
+- Apple Music library matches play using the correct catalog and library IDs; empty albums no longer appear.
+- YouTube Music reports blocked networks clearly and loads every followed artist.
+- Playback advances correctly between local files and streaming tracks, and Soloist repeat, queue and radio behavior is fixed.
+- Windows audio decoding stays responsive under load, and the fullscreen timer can show remaining time.
+- Deezer Family profile sign-in, local and Apple playlist creation, local cover art, and long Ogg playback work reliably.
+- Linux window blur remains available at full opacity.
+- The quick search field stays open while selecting a result, and the fullscreen cover animation is smoother.
 
 ## [0.51.1] - 2026-12-01
 

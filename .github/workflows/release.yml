@@ -190,11 +190,11 @@ jobs:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             arch: x64compatible
-            setup: Sonora-Setup
+            setup: SonoraX-Setup
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
             arch: arm64
-            setup: Sonora-Setup-arm64
+            setup: SonoraX-Setup-arm64
     steps:
       - uses: actions/checkout@v7
 
@@ -244,7 +244,7 @@ jobs:
         if: steps.signing.outputs.policy != ''
         uses: ./.github/actions/sign
         with:
-          file: dist/sonora-${{ steps.meta.outputs.version }}-${{ matrix.target }}.exe
+          file: dist/SonoraX-${{ matrix.target }}.exe
           artifact: unsigned-exe-${{ matrix.target }}
           policy: ${{ steps.signing.outputs.policy }}
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -270,7 +270,7 @@ jobs:
           $channel = if ($env:NIGHTLY) { "nightly" } else { "stable" }
           @{ version = $number; channel = $channel; commit = $env:GITHUB_SHA } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM build.json
           $env:SONORA_BUILD_METADATA = (Resolve-Path build.json).Path
-          $env:SONORA_EXE = (Resolve-Path "dist/sonora-$env:VERSION-$env:TARGET.exe").Path
+          $env:SONORA_EXE = (Resolve-Path "dist/SonoraX-$env:TARGET.exe").Path
           $env:SONORA_DIST = (Resolve-Path "dist").Path
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "packaging/windows/sonora.iss"
 
@@ -354,11 +354,11 @@ jobs:
           lipo -info SonoraX.app/Contents/MacOS/sonora
 
           # The Homebrew casks link these into the shell completion folders.
-          completions=Sonora.app/Contents/Resources/completions
+          completions=SonoraX.app/Contents/Resources/completions
           mkdir -p "$completions"
-          Sonora.app/Contents/MacOS/sonora completions bash > "$completions/sonora.bash"
-          Sonora.app/Contents/MacOS/sonora completions zsh > "$completions/_sonora"
-          Sonora.app/Contents/MacOS/sonora completions fish > "$completions/sonora.fish"
+          SonoraX.app/Contents/MacOS/sonora completions bash > "$completions/sonora.bash"
+          SonoraX.app/Contents/MacOS/sonora completions zsh > "$completions/_sonora"
+          SonoraX.app/Contents/MacOS/sonora completions fish > "$completions/sonora.fish"
           test -s "$completions/sonora.bash"
           test -s "$completions/_sonora"
           test -s "$completions/sonora.fish"
