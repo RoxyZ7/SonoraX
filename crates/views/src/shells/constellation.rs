@@ -18,12 +18,8 @@ use ui::{ActiveTheme as _, Artwork, GLASS_BLUR, Theme};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 const STAR_SCALES: [f32; 8] = [1.08, 0.88, 1.16, 0.94, 1.12, 0.86, 1.04, 0.90];
-const ANCHOR_GLOW_SCALE: f32 = 2.6;
-const ANCHOR_GLOW_OPACITY: f32 = 0.22;
-const ANCHOR_INNER_RATIO: f32 = 0.28;
 const HALO_STEPS: usize = 3;
 const HALO_POINTS: usize = 24;
-const FLARE_RING_POINTS: usize = 33;
 const GROUP_LIMIT: usize = 14;
 
 /// Shapes expand organically from left-center toward the right, forming crisp interlocking triangles.
@@ -83,7 +79,6 @@ const STAR_TRAIL_WIDTH: Pixels = px(5.5);
 const CONSTELLATION_LEAD: Duration = Duration::from_millis(60);
 const CLOCK_BEVEL: Pixels = px(0.75);
 const COVER_BLUR_FLOOR: f32 = 0.20;
-const FLARE_BEAMS: [(f32, f32, f32); 2] = [(1., 0.22, 0.34), (0.70, 0.065, 0.86)];
 const WORD_GLOW: Pixels = px(10.);
 const PHRASE_FADE: Duration = Duration::from_millis(420);
 const HANDOFF_LEAD: Duration = Duration::from_millis(210);
@@ -163,7 +158,10 @@ impl SongArt {
     fn new(track: &Track, cx: &App) -> Self {
         let cover = Sonora::global(cx).cover.read(cx).backdrop_for(track, cx);
         Self {
-            id: track.id.as_deref().map(SharedString::from),
+            id: track
+                .id
+                .as_ref()
+                .map(|id| SharedString::from(id.to_string())),
             title: SharedString::from(track.name.as_str()),
             artists: SharedString::from(track.artists.as_str()),
             cover: cover.map(SharedString::from),
@@ -619,7 +617,7 @@ pub(super) fn scene(
     });
 
     let moving = playing && motion;
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     let audio = if moving { audio } else { [0.; 2] };
     let energy = timeline.follow_energy(audio, moving);
     let ambient_drift =
@@ -1290,13 +1288,13 @@ fn scene_lyrics<'a>(
     position: Duration,
     cx: &'a App,
 ) -> (Option<Duration>, Option<&'a Arc<[LyricsLine]>>) {
-    let Some(id) = track.and_then(|track| track.id.as_deref()) else {
+    let Some(id) = track.and_then(|track| track.id.as_ref()) else {
         return (None, None);
     };
     let (source, time) = Sonora::global(cx)
         .lyrics
         .read(cx)
-        .visual_lyrics(id, position);
+        .visual_lyrics(&id.to_string(), position);
     (time, source)
 }
 
@@ -1813,7 +1811,7 @@ fn cross_links(points: &[(f32, f32)], end: usize) -> [Option<usize>; 2] {
             let len = branch.0.hypot(branch.1);
             let sin_angle =
                 (incoming.0 * branch.1 - incoming.1 * branch.0).abs() / (incoming_len * len);
-            (len >= 0.11 && len <= 0.42 && sin_angle >= 0.28).then_some((
+            ((0.11..=0.42).contains(&len) && sin_angle >= 0.28).then_some((
                 start,
                 len / sin_angle.sqrt(),
                 (branch.0 / len, branch.1 / len),

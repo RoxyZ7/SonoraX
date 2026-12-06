@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::{ReleaseDate, TrackId};
+
 /// A size of the same cover that a provider can name without fetching anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoverSize {
@@ -54,7 +56,6 @@ impl Contributor {
 #[serde(default)]
 pub struct ArtistRef {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// True when the credit is a plain video channel and not an artist page, as for fan uploads
     /// on YouTube. Search does not offer such a channel as an artist.
@@ -70,13 +71,47 @@ pub struct Credit {
     pub id: Option<String>,
 }
 
+/// How much a local scan may take from what the previous one recorded. The variants run from
+/// the cheapest to the most thorough, so two pending requests merge into the larger one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScanDepth {
+    /// Trusts every folder whose modification time has not moved, so an edit in place goes
+    /// unnoticed. Startup and Sonora's own tag edits use it.
+    #[default]
+    Quick,
+    /// The Refresh button. It means `Changed` when every folder sits on a local disk and `Quick`
+    /// when any of them is on network storage, where a stat per file costs a round trip.
+    Refresh,
+    /// Lists every folder and stats every file, then reads the tags again of every file whose
+    /// modification time or size moved.
+    Changed,
+    /// Reads the tags of every file again, whatever the index holds for it.
+    Full,
+}
+
+/// Diagnostics and exact file moves discovered by a local library scan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanReport {
+    pub issues: Vec<String>,
+    pub moved: Vec<(String, String)>,
+    pub moved_albums: Vec<(String, String)>,
+    /// Original file IDs proving the folder scope of each durable album alias.
+    pub album_move_paths: std::collections::HashMap<String, Vec<String>>,
+}
+
 /// A song or episode as a provider lists it. The default is an unplayable track with no id, so a
 /// caller that builds one from `..Default::default()` sets `playable` itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Track {
-    pub id: Option<String>,
+    pub id: Option<TrackId>,
+    /// The full title, as every player, scrobbler and lyrics search should name the track.
     pub name: String,
+    /// How many bytes at the end of `name` are a subtitle the provider keeps apart from the
+    /// title, such as a version in brackets, so a list can draw it fainter. Set it through
+    /// `mark_subtitle`. Zero when there is none.
+    pub subtitle_len: u16,
     pub playable: bool,
     pub artists: String,
     pub artist_refs: Vec<ArtistRef>,
@@ -89,14 +124,114 @@ pub struct Track {
     pub duration: Duration,
     pub added_at: Option<i64>,
     pub added_by: Option<Arc<Contributor>>,
+    #[serde(deserialize_with = "crate::calendar::lenient")]
+    pub release_date: Option<ReleaseDate>,
     pub playcount: Option<u64>,
     pub popularity: u32,
     pub explicit: bool,
     pub track_number: u32,
     pub disc_number: u32,
+    pub isrc: Option<String>,
+    pub genres: Vec<String>,
     pub tags: Vec<String>,
+    pub moods: Vec<String>,
+    pub bpm: Option<f32>,
     pub languages: Vec<String>,
     pub credits: Vec<Credit>,
+}
+
+impl Track {
+    /// The id the signed-in provider knows the song by, or `None` for a file or a station.
+    pub fn provider_id(&self) -> Option<&str> {
+        self.id.as_ref().and_then(TrackId::provider)
+    }
+
+    /// Whether the track's id is `id` in its text form, as a provider call or a stored row
+    /// names it.
+    pub fn has_id(&self, id: &str) -> bool {
+        self.id.as_ref().is_some_and(|own| own == id)
+    }
+
+    /// The name split into the title and its subtitle, with the space between them left on the
+    /// title. The subtitle is empty when there is none.
+    pub fn title_parts(&self) -> (&str, &str) {
+        let at = self.name.len().saturating_sub(self.subtitle_len.into());
+        match self.subtitle_len > 0 && at > 0 && self.name.is_char_boundary(at) {
+            true => self.name.split_at(at),
+            false => (&self.name, ""),
+        }
+    }
+
+    /// Marks `subtitle` as the subtitle of the name. It is left unmarked unless the name ends
+    /// with it after a space and some title comes before it.
+    pub fn mark_subtitle(&mut self, subtitle: &str) {
+        let fits = !subtitle.trim().is_empty()
+            && self.name.strip_suffix(subtitle).is_some_and(|title| {
+                title.ends_with(char::is_whitespace) && !title.trim().is_empty()
+            });
+        self.subtitle_len = match fits {
+            true => u16::try_from(subtitle.len()).unwrap_or(0),
+            false => 0,
+        };
+    }
+
+    /// Returns the track release date, filling in compatible detail from the album.
+    pub fn release_date_with(&self, album_date: Option<ReleaseDate>) -> Option<ReleaseDate> {
+        album_date
+            .filter(|&album| {
+                self.release_date
+                    .is_none_or(|date| date.is_prefix_of(album))
+            })
+            .or(self.release_date)
+    }
+}
+
+/// An internet radio station: a name and the address of a stream that never ends. Sonora keeps
+/// stations of its own, and a server such as Navidrome can list more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadioStation {
+    /// Sonora's own id for a station it keeps, or the server's id for one the server lists.
+    pub id: String,
+    pub name: String,
+    /// Where the stream plays from. It may name a `.pls` or `.m3u` file that points at the
+    /// stream rather than the stream itself.
+    pub address: String,
+    /// The station's own website.
+    pub homepage: Option<String>,
+    /// A picture of the station's logo, as a web address or a `file://` path.
+    pub cover: Option<String>,
+}
+
+impl RadioStation {
+    /// The station as a playable track. It has no artist and no length, so nothing scrobbles
+    /// or seeks it.
+    pub fn track(&self) -> Track {
+        Track {
+            id: Some(TrackId::Station(self.address.clone())),
+            name: self.name.clone(),
+            cover: self.cover.clone(),
+            playable: true,
+            ..Track::default()
+        }
+    }
+
+    /// The host of the station's website, or of its stream when it names no website.
+    pub fn caption(&self) -> Option<&str> {
+        self.homepage
+            .as_deref()
+            .and_then(crate::stations::host)
+            .or_else(|| crate::stations::host(&self.address))
+    }
+}
+
+/// What the listener typed for a station they add or change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StationDraft {
+    pub name: String,
+    pub address: String,
+    pub homepage: Option<String>,
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +253,9 @@ pub struct Playlist {
     /// The provider chooses the tracks itself, as for a Navidrome smart playlist, so none can
     /// be added, removed or moved by hand even by its owner.
     pub read_only: bool,
+    /// Revision of the provider snapshot used to build this playlist.
+    #[serde(skip)]
+    pub revision: Option<Vec<u8>>,
 }
 
 impl Playlist {
@@ -186,13 +324,24 @@ pub struct Album {
     pub release_type: ReleaseType,
     pub year: i32,
     pub track_count: u32,
-    pub release_date: String,
+    #[serde(deserialize_with = "crate::calendar::lenient")]
+    pub release_date: Option<ReleaseDate>,
     pub label: String,
     pub copyrights: Vec<String>,
     pub added_at: Option<i64>,
 }
 
 impl Album {
+    /// Fills in release dates for tracks loaded alongside this album.
+    pub fn date_tracks(&self, tracks: &mut [Track]) {
+        let date = self
+            .release_date
+            .or_else(|| ReleaseDate::from_parts(self.year, 0, 0));
+        for track in tracks {
+            track.release_date = track.release_date_with(date);
+        }
+    }
+
     /// Credits the album to `artist` when it names no one. A provider calls this on releases
     /// read from an artist's own listing, which often leaves the artist out of each entry.
     pub fn credit(mut self, artist: &ArtistRef) -> Self {
@@ -222,6 +371,20 @@ impl Album {
             .filter(|line| !line.to_lowercase().contains(NO_LABEL))
             .collect()
     }
+
+    /// True when this album credits at least one artist `other` credits. Two credits with
+    /// ids match by id, and a credit without one matches by name, ignoring case.
+    pub fn shares_artist(&self, other: &Album) -> bool {
+        self.artist_refs.iter().any(|mine| {
+            other
+                .artist_refs
+                .iter()
+                .any(|theirs| match (&mine.id, &theirs.id) {
+                    (Some(mine), Some(theirs)) => mine == theirs,
+                    _ => !mine.name.is_empty() && mine.name.eq_ignore_ascii_case(&theirs.name),
+                })
+        })
+    }
 }
 
 /// The label MusicBrainz tags a release with when it has none.
@@ -232,10 +395,25 @@ fn is_no_label(label: &str) -> bool {
     label.eq_ignore_ascii_case(NO_LABEL)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AlbumDetail {
     pub album: Album,
     pub tracks: Vec<Track>,
+    /// The provider's countdown target, in Unix seconds, when it publishes one.
+    pub release_at: Option<i64>,
+}
+
+impl AlbumDetail {
+    /// Keeps the tracks a pre-release cannot play yet listed without an id, so nobody can save,
+    /// queue or download them before the album comes out.
+    pub fn hold_unreleased(&mut self) {
+        if self.release_at.is_none() {
+            return;
+        }
+        for track in self.tracks.iter_mut().filter(|track| !track.playable) {
+            track.id = None;
+        }
+    }
 }
 
 /// What an album page fills in once its tracks are already on screen: the releases the
@@ -264,7 +442,7 @@ pub struct Genre {
 
 /// One card of a browse shelf. A provider's home and genre pages mix whatever the shelf holds,
 /// so a track or an artist sits beside albums and playlists in the same row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum GenreItem {
     Playlist(Playlist),
     Album(Album),
@@ -273,10 +451,18 @@ pub enum GenreItem {
     Artist(SavedArtist),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GenreSection {
     pub title: String,
     pub items: Vec<GenreItem>,
+}
+
+/// One completed category from a provider search.
+pub enum SearchPart {
+    Tracks(Vec<Track>),
+    Albums(Vec<Album>),
+    Artists(Vec<SavedArtist>),
+    Playlists(Vec<Playlist>),
 }
 
 /// What one search found for every kind it looks for. Each kind keeps its own outcome, so a
@@ -310,7 +496,7 @@ impl Found {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeFeed {
     /// What the user has been playing lately, in every shape the provider lists it: songs and
     /// videos, but also the albums, playlists and artists they came from.
@@ -319,7 +505,7 @@ pub struct HomeFeed {
     pub sections: Vec<GenreSection>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GenreDetail {
     pub name: String,
     pub sections: Vec<GenreSection>,
@@ -343,6 +529,24 @@ impl GenreDetail {
     }
 }
 
+/// A section of a track to skip, such as a sponsor read in a video, with an exclusive end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkipSegment {
+    pub start: Duration,
+    pub end: Duration,
+    /// The length of the recording the section was marked on, which may differ from the track.
+    pub recording: Duration,
+}
+
+impl SkipSegment {
+    /// Whether the section was marked on a recording of `duration`, give or take rounding. An
+    /// unknown or different length must never cause an automatic seek.
+    pub fn matches_duration(&self, duration: Duration) -> bool {
+        const TOLERANCE: Duration = Duration::from_secs(2);
+        !duration.is_zero() && self.recording.abs_diff(duration) <= TOLERANCE
+    }
+}
+
 /// What reading a playlist file into the library came to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportedPlaylist {
@@ -361,7 +565,8 @@ pub struct TrackTags {
     /// The track's artists, one name each, in the order the file credits them.
     pub artists: Vec<String>,
     pub album: String,
-    pub album_artist: String,
+    /// The album's artists, one name each, in the order the file credits them.
+    pub album_artists: Vec<String>,
     pub track_number: String,
     pub track_total: String,
     pub disc_number: String,
@@ -375,7 +580,7 @@ pub struct TrackTags {
     pub lyrics: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaylistDetail {
     pub playlist: Playlist,
     pub tracks: Vec<Track>,
@@ -417,7 +622,7 @@ pub struct SavedArtist {
     pub added_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Artist {
     pub name: String,
     pub cover_large: Option<String>,
@@ -431,11 +636,20 @@ pub struct Artist {
     pub followers: Option<u64>,
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
+    pub upcoming_release: Option<UpcomingRelease>,
+}
+
+/// A release the provider puts on an artist page while its countdown runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpcomingRelease {
+    pub album: Album,
+    /// The provider's countdown target in Unix seconds.
+    pub release_at: i64,
 }
 
 /// What an artist page fills in once its overview is already on screen. Every list
 /// replaces what `MusicApi::artist` answered with, and an empty one leaves that part alone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArtistCatalogue {
     pub albums: Vec<Album>,
     pub top_tracks: Vec<Track>,
@@ -473,12 +687,6 @@ impl Default for Lyrics {
 }
 
 impl Lyrics {
-    pub fn plain(text: impl Into<String>) -> Self {
-        let text = text.into();
-        let romanized = crate::lyrics::romanize::plain(&text);
-        Self::Plain { text, romanized }
-    }
-
     pub fn synced(&self) -> bool {
         matches!(self, Self::Synced { .. })
     }
@@ -641,11 +849,17 @@ pub struct LyricsQuery {
 }
 
 impl LyricsQuery {
+    /// The track's id when it belongs to `provider`, on whichever of its accounts.
     pub fn id_for(&self, provider: &str) -> Option<&str> {
+        self.key_for(provider).map(|track| track.id.as_str())
+    }
+
+    /// The track and the slug of the account it belongs to, when that account is one of
+    /// `provider`'s.
+    pub fn key_for(&self, provider: &str) -> Option<&TrackKey> {
         self.track
             .as_ref()
-            .filter(|track| track.provider == provider)
-            .map(|track| track.id.as_str())
+            .filter(|track| crate::credentials::kind(track.provider) == provider)
     }
 }
 
@@ -691,6 +905,8 @@ pub enum PinTargetKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinOutcome {
     Updated,
+    /// The provider accepted the write but its list may omit the pin.
+    Accepted,
     LimitReached,
     Outside,
 }

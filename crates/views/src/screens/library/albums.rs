@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::Write as _;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
@@ -19,6 +20,8 @@ use crate::shared::pins::Pinned as _;
 use crate::shared::text::{folded, holds};
 use crate::shared::tracks::initial;
 
+use super::sort_folded;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AlbumField {
     Index,
@@ -29,6 +32,7 @@ pub(super) enum AlbumField {
     TrackCount,
     AddedAt,
     LikedAt,
+    Random,
 }
 
 const COLUMN: ColumnSpec<AlbumField> = ColumnSpec::filling(AlbumField::Index);
@@ -94,6 +98,16 @@ const LIKED_AT: ColumnSpec<AlbumField> = ColumnSpec {
     ..ADDED_AT
 };
 
+/// A shuffled order. It has no cells to draw, so it stays out of the column menu and is offered
+/// in the Sort menu alone, see `AlbumSource::sorts_by`.
+const RANDOM: ColumnSpec<AlbumField> = ColumnSpec {
+    field: AlbumField::Random,
+    key: "random",
+    header: "column-random",
+    optional: true,
+    ..COLUMN
+};
+
 pub(super) const COLUMNS: &[ColumnSpec<AlbumField>] = &[
     INDEX,
     COVER,
@@ -103,6 +117,7 @@ pub(super) const COLUMNS: &[ColumnSpec<AlbumField>] = &[
     ADDED_AT,
     LIKED_AT,
     TRACK_COUNT,
+    RANDOM,
 ];
 
 pub(super) struct AlbumSource {
@@ -113,15 +128,22 @@ pub(super) struct AlbumSource {
     /// The shelf the Local only or Streaming only filter keeps the albums to.
     reach: Reach,
     year_span: Option<(f32, f32)>,
+    /// The span of track counts the Tracks filter keeps, or every album while it is unset.
+    tracks_span: Option<(f32, f32)>,
     starred: bool,
     /// Keep only albums that were downloaded whole.
     downloaded: bool,
     spread: RefCell<Option<Spread>>,
+    /// Keys the Random sort, so the shuffle holds still until the page is opened again or
+    /// refreshed.
+    seed: RandomState,
 }
 
+/// The distinct years and track counts of the library, kept until the album count changes.
 struct Spread {
     stamp: usize,
     years: Vec<f32>,
+    counts: Vec<f32>,
 }
 
 impl AlbumSource {
@@ -136,10 +158,17 @@ impl AlbumSource {
             menu,
             reach: Reach::default(),
             year_span: None,
+            tracks_span: None,
             starred: false,
             downloaded: false,
             spread: RefCell::new(None),
+            seed: RandomState::new(),
         }
+    }
+
+    /// Deals the Random sort a new order, which the next rebuild of the table puts on screen.
+    pub(super) fn reshuffle(&mut self) {
+        self.seed = RandomState::new();
     }
 
     /// Whether the page badges its local albums, see `Reach::marks_local`.
@@ -165,27 +194,34 @@ impl AlbumSource {
     /// the search and the other filters, so narrowing the grid to nothing still leaves the
     /// slider standing at its full span.
     pub(super) fn years(&self, cx: &App) -> Vec<f32> {
-        let stamp = self.albums(cx).len();
+        self.spread(cx, |spread| spread.years.clone())
+    }
+
+    /// Every track count the library's albums have, in order and without repeats, read the same
+    /// way as `years`.
+    fn counts(&self, cx: &App) -> Vec<f32> {
+        self.spread(cx, |spread| spread.counts.clone())
+    }
+
+    /// Reads the cached spread, measuring the library again once its album count changed.
+    fn spread<T>(&self, cx: &App, read: impl FnOnce(&Spread) -> T) -> T {
+        let albums = self.albums(cx);
+        let stamp = albums.len();
         if let Some(spread) = self.spread.borrow().as_ref()
             && spread.stamp == stamp
         {
-            return spread.years.clone();
+            return read(spread);
         }
 
-        let mut years: Vec<f32> = self
-            .albums(cx)
-            .iter()
-            .filter(|album| album.year > 0)
-            .map(|album| album.year as f32)
-            .collect();
-        years.sort_by(f32::total_cmp);
-        years.dedup();
-        *self.spread.borrow_mut() = Some(Spread {
+        let spread = Spread {
             stamp,
-            years: years.clone(),
-        });
+            years: stops(albums.iter().map(|album| album.year as f32)),
+            counts: stops(albums.iter().map(|album| album.track_count as f32)),
+        };
+        let value = read(&spread);
+        *self.spread.borrow_mut() = Some(spread);
 
-        years
+        value
     }
 
     /// The albums of both shelves, the streaming ones first.
@@ -252,6 +288,12 @@ impl TableSource for AlbumSource {
                     return false;
                 }
             }
+            if let Some((low, high)) = self.tracks_span {
+                let count = album.track_count as f32;
+                if album.track_count == 0 || count < low - 0.5 || count > high + 0.5 {
+                    return false;
+                }
+            }
             hits(album, query)
         })
     }
@@ -270,6 +312,22 @@ impl TableSource for AlbumSource {
                     value,
                     unit: Unit::Plain,
                     values: Some(years),
+                }
+                .clamped(),
+            ));
+        }
+        let counts = self.counts(cx);
+        if let (Some(first), Some(last)) = (counts.first(), counts.last()) {
+            let bounds = (*first, *last);
+            let value = self.tracks_span.unwrap_or(bounds);
+            axes.push(Filter::Range(
+                RangeAxis {
+                    key: "filter-tracks",
+                    label: t!("filter-tracks"),
+                    bounds,
+                    value,
+                    unit: Unit::Plain,
+                    values: Some(counts),
                 }
                 .clamped(),
             ));
@@ -303,6 +361,10 @@ impl TableSource for AlbumSource {
                 self.year_span = Some(value);
                 true
             }
+            FilterChange::Range("filter-tracks", value) => {
+                self.tracks_span = Some(value);
+                true
+            }
             FilterChange::Flag("filter-favorites", value) => {
                 self.starred = value;
                 true
@@ -313,6 +375,7 @@ impl TableSource for AlbumSource {
             }
             FilterChange::Reset => {
                 self.year_span = None;
+                self.tracks_span = None;
                 self.starred = false;
                 self.downloaded = false;
                 self.reach = Reach::default();
@@ -323,7 +386,11 @@ impl TableSource for AlbumSource {
     }
 
     fn filtered(&self, _cx: &App) -> bool {
-        self.year_span.is_some() || self.starred || self.downloaded || self.reach.active()
+        self.year_span.is_some()
+            || self.tracks_span.is_some()
+            || self.starred
+            || self.downloaded
+            || self.reach.active()
     }
 
     fn playing(&self, row: usize, cx: &App) -> bool {
@@ -361,8 +428,39 @@ impl TableSource for AlbumSource {
     fn populated(&self, field: AlbumField, cx: &App) -> bool {
         match field {
             AlbumField::LikedAt => self.library.read(cx).dates_likes(LibraryPart::Albums),
+            AlbumField::Random => false,
             _ => true,
         }
+    }
+
+    fn sorts_by(&self, field: AlbumField, cx: &App) -> bool {
+        field == AlbumField::Random || self.populated(field, cx)
+    }
+
+    fn directed(&self, field: AlbumField) -> bool {
+        field != AlbumField::Random
+    }
+
+    /// Shuffles by a hash of each album's id and the page's seed, so an album keeps its place
+    /// while the list is searched, filtered or gains albums.
+    fn sort(&self, field: AlbumField, direction: Sort, rows: &mut [usize], cx: &App) {
+        match field {
+            AlbumField::Name => return sort_folded(rows, direction, self.albums(cx), |a| &a.name),
+            AlbumField::Artists => {
+                return sort_folded(rows, direction, self.albums(cx), |a| &a.artists);
+            }
+            _ => {}
+        }
+        if field != AlbumField::Random {
+            match direction {
+                Sort::Ascending => rows.sort_by(|&a, &b| self.compare(field, a, b, cx)),
+                Sort::Descending => rows.sort_by(|&a, &b| self.compare(field, b, a, cx)),
+            }
+            return;
+        }
+
+        let albums = self.albums(cx);
+        rows.sort_by_cached_key(|&row| self.seed.hash_one(albums.get(row).map(|album| &album.id)));
     }
 
     fn cell(&self, cell: Cell<AlbumField>, cx: &mut App) -> AnyElement {
@@ -395,7 +493,7 @@ impl TableSource for AlbumSource {
             AlbumField::TrackCount => cells::dim(&cell, format!("{}", album.track_count), muted),
             AlbumField::AddedAt => cells::dim(&cell, cells::stamp(album.added_at), muted),
             AlbumField::LikedAt => cells::dim(&cell, cells::stamp(self.liked_at(album, cx)), muted),
-            AlbumField::Index => cells::blank(&cell),
+            AlbumField::Index | AlbumField::Random => cells::blank(&cell),
         }
     }
 
@@ -427,7 +525,7 @@ impl TableSource for AlbumSource {
                 let at = |index| albums.get(index).and_then(|album| self.liked_at(album, cx));
                 at(a).cmp(&at(b))
             }
-            AlbumField::Index | AlbumField::Cover => a.cmp(&b),
+            AlbumField::Index | AlbumField::Cover | AlbumField::Random => a.cmp(&b),
         }
     }
 
@@ -444,6 +542,14 @@ impl TableSource for AlbumSource {
             _ => None,
         }
     }
+}
+
+/// The positive values among `values`, sorted and without repeats, as a range filter's stops.
+pub(super) fn stops(values: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut stops: Vec<f32> = values.filter(|value| *value > 0.).collect();
+    stops.sort_by(f32::total_cmp);
+    stops.dedup();
+    stops
 }
 
 fn hits(album: &Album, query: &str) -> bool {

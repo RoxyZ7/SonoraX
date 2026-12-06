@@ -16,8 +16,8 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Hsla, Pixels, Render, Rgba, Task, WeakEntity, Window, div};
-use state::Sonora;
+use gpui::{App, Context, EventEmitter, Hsla, Pixels, Render, Rgba, Task, Window, div};
+use state::{PlaybackState, Sonora};
 use ui::{ActiveTheme as _, CoverPalette, Theme};
 
 use crate::shared::adaptive;
@@ -31,30 +31,51 @@ const SHADE: f32 = 0.55;
 /// Time constant of the exponential ease onto a new palette, in seconds. The
 /// field lands within a few percent of the target after about three of these.
 const WASH: f32 = 0.65;
-/// How many times a second the drifting field is redrawn. The drift is slow enough that 30 frames
-/// read as smooth, and every frame repaints the whole window through the shader.
-const DRIFT_RATE: f32 = 30.;
-/// How early a display tick may come and still count as the next drift frame, in seconds. It keeps
-/// the frames on a steady share of the ticks, every second one at 60 Hz and every fourth at 120.
-const DRIFT_SLACK: f32 = 0.004;
 /// How many times smaller across each side the field behind the window is drawn before it is
 /// stretched back over it. Nothing in it is sharper than a heavy blur, so the stretch does not show,
 /// and the shader runs on a sixteenth of the pixels.
 const FIELD_SHRINK: f32 = 4.;
+/// How many ticks of the shared 120 Hz clock pass between drift frames once the colours have
+/// settled, which makes 10 Hz. The brightest channel of the field moves about ten 8 bit steps a
+/// second, so a frame moves it by one step and the drift shows no stepping. Each drift frame
+/// redraws all of fullscreen, which is what an integrated GPU pays for.
+const DRIFT_TICKS: u32 = 12;
+/// How many ticks pass between frames while the colours still wash onto a new cover, which makes
+/// 30 Hz. The wash moves far faster than the drift and steps visibly at the drift's pace.
+const WASH_TICKS: u32 = 4;
+/// How close every channel of the painted colours has to sit to its target before the wash
+/// counts as done.
+const SETTLED: f32 = 1. / 255.;
 
 /// The flowing colour field. One sits behind the whole window in fullscreen, and a preview can
 /// hold another of its own made with `Ambient::framed`.
 pub(crate) struct Ambient {
-    started: Instant,
+    /// How far the drift has run, in seconds. It only moves while the field drifts, so a field
+    /// that stood still picks up from where it stopped.
+    drift: f32,
+    /// When the drift last moved on, `None` while the field stands still.
+    drifted: Option<Instant>,
+    /// Whether what fullscreen shows plays, the only time the field behind the window drifts.
+    playing: bool,
+    /// Whether the last frame asked for no next one, the field standing still on screen. The
+    /// time until the next frame then says nothing about the wash, which picks up from there.
+    still: bool,
     stepped: Instant,
     painted: Option<[Hsla; COLORS]>,
+    /// Whether the painted colours are still easing toward the theme's, which keeps the faster
+    /// frame pace.
+    washing: bool,
     /// Whether a wait for the next drift frame is already running.
-    pacing: bool,
+    pacing: Option<Task<()>>,
     audio: Option<music::Listening>,
     pulse: f32,
     /// The palette of the cover a framed field follows, `None` for the one behind the window.
     framed: Option<Sampled>,
 }
+
+/// Emitted by a framed field once the colours sampled off the cover it follows land, for whatever
+/// draws over it in those colours.
+pub(crate) struct Landed;
 
 /// The palette of the cover a framed field follows, sampled by the field itself.
 #[derive(Default)]
@@ -70,13 +91,23 @@ impl Ambient {
         // Turning the drift back on has no frame of its own to land in: with
         // motion off nothing asks for one.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // Neither has playback starting again after a pause, which the drift stood still for.
+        let playback = Sonora::global(cx).playback.clone();
+        cx.observe(&playback, |this, _, cx| this.follow_playback(cx))
+            .detach();
+        let devices = Sonora::global(cx).devices.clone();
+        cx.observe(&devices, |this, _, cx| this.follow_playback(cx))
+            .detach();
 
-        let now = Instant::now();
         Self {
-            started: now,
-            stepped: now,
+            drift: 0.,
+            drifted: None,
+            playing: playing(cx),
+            still: false,
+            stepped: Instant::now(),
             painted: None,
-            pacing: false,
+            washing: false,
+            pacing: None,
             audio: None,
             pulse: 0.,
             framed: None,
@@ -115,6 +146,7 @@ impl Ambient {
             this.update(cx, |this, cx| {
                 if let Some(sampled) = this.framed.as_mut() {
                     sampled.palette = palette;
+                    cx.emit(Landed);
                     cx.notify();
                 }
             })
@@ -131,16 +163,68 @@ impl Ambient {
         }
     }
 
-    /// Asks for the next drift frame `DRIFT_RATE` times a second. It counts display ticks rather
-    /// than running a timer of its own, since a timer is never in phase with the refresh and slow
-    /// motion would land on one vsync, skip the next and double the one after, which reads as a
-    /// twitch.
+    /// Lands the colours on the theme's outright the next time the field draws, for a field that
+    /// comes into view, so entering fullscreen never washes in from whatever played before. The
+    /// drift picks up where it stood when the field was last drawn, whatever time passed unseen.
+    pub(crate) fn enter(&mut self) {
+        self.painted = None;
+        self.still = false;
+        self.drifted = None;
+    }
+
+    /// Draws the field again when playback starts or stops, which starts or stops its drift.
+    fn follow_playback(&mut self, cx: &mut Context<Self>) {
+        let playing = playing(cx);
+        if self.playing != playing {
+            self.playing = playing;
+            cx.notify();
+        }
+    }
+
+    /// Moves the drift on by the time since it last moved while it drifts, and holds it where
+    /// it is while it does not.
+    fn drift(&mut self, drifting: bool) -> f32 {
+        let now = Instant::now();
+        match drifting {
+            true => {
+                if let Some(drifted) = self.drifted {
+                    self.drift += now.duration_since(drifted).as_secs_f32();
+                }
+                self.drifted = Some(now);
+            }
+            false => self.drifted = None,
+        }
+        self.drift
+    }
+
+    /// Schedules the next drift update without keeping display callbacks pending between updates.
+    /// It comes at the wash's pace while the colours still ease and at the drift's once they
+    /// settle, so `wash` has to run first in a frame.
     fn pace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pacing {
+        if self.pacing.is_some() {
             return;
         }
-        self.pacing = true;
-        wait_for_drift(cx.entity().downgrade(), Instant::now(), window);
+        let ticks = match self.washing {
+            true => WASH_TICKS,
+            false => DRIFT_TICKS,
+        };
+        let timer = super::animation::next(ticks, cx);
+        let handle = window.window_handle();
+        self.pacing = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            if this
+                .update(cx, |this, cx| {
+                    this.pacing = None;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            handle
+                .update(cx, |_, window, _| window.on_next_frame(|_, _| {}))
+                .ok();
+        }));
     }
 
     /// Eases the painted colours one frame toward `target` and returns them.
@@ -150,7 +234,10 @@ impl Ambient {
     /// there are no frames to ease over, so the target is taken as it is.
     fn wash(&mut self, target: [Hsla; COLORS], animates: bool) -> [Hsla; COLORS] {
         let now = Instant::now();
-        let step = now.duration_since(self.stepped).as_secs_f32();
+        let step = match std::mem::take(&mut self.still) {
+            true => 0.,
+            false => now.duration_since(self.stepped).as_secs_f32(),
+        };
         self.stepped = now;
 
         let painted = match self.painted {
@@ -160,6 +247,7 @@ impl Ambient {
             }
             _ => target,
         };
+        self.washing = !settled(painted, target);
         self.painted = Some(painted);
         painted
     }
@@ -227,6 +315,8 @@ impl Ambient {
     }
 }
 
+impl EventEmitter<Landed> for Ambient {}
+
 impl Render for Ambient {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme(cx);
@@ -235,12 +325,25 @@ impl Render for Ambient {
         // or the setting of its own is enough to stop it.
         let animates =
             ui::motion::animates(cx) && Sonora::global(cx).settings.read(cx).ambient_motion();
+        let colors = self.wash(Self::colors(&theme), animates);
+        // The field behind the window drifts only while something plays, so a paused player
+        // stands still and draws nothing until the music moves again. A cover change still
+        // washes in. A preview drifts whatever plays, to show what the setting does.
+        let drifting = animates && (self.playing || self.framed.is_some());
         let elapsed = match animates {
             true => {
-                self.pace(window, cx);
-                self.started.elapsed().as_secs_f32()
+                match drifting || self.washing {
+                    true => self.pace(window, cx),
+                    false => self.still = true,
+                }
+                self.drift(drifting)
             }
-            false => 0.,
+            // Forget when the drift last moved, so turning motion back on does not add the
+            // time it was off.
+            false => {
+                self.drift(false);
+                0.
+            }
         };
         let spectrum = (animates && self.framed.is_none())
             .then(|| Sonora::global(cx).playback.read(cx))
@@ -251,7 +354,6 @@ impl Render for Ambient {
             spectrum.bands().into_iter().take(6).fold(0., f32::max)
         });
         self.pulse += (energy.clamp(0., 1.) - self.pulse) * 0.2;
-        let colors = self.wash(Self::colors(&theme), animates);
         // The field stands in for the page rather than sitting on it, so it carries the
         // window's own opacity and `Root` paints no background beneath it.
         let clarity = match theme.transparent {
@@ -266,15 +368,16 @@ impl Render for Ambient {
         };
 
         let pulse = if animates { self.pulse } else { 0. };
+        let stage = shaded(Hsla {
+            a: 1.,
+            ..theme.background
+        });
         let waves = ui::Waves::new(layered(colors).map(|color| {
             let mut color = shaded(color);
             color.l = (color.l + pulse * 0.045).min(1.);
             color
         }))
-        .stage(shaded(Hsla {
-            a: 1.,
-            ..theme.background
-        }))
+        .stage(stage)
         .time(elapsed);
 
         div()
@@ -287,7 +390,29 @@ impl Render for Ambient {
                 Some(_) => this.child(waves),
                 None => {
                     let viewport = window.viewport_size();
+                    // gpui keeps a scaled layer out of the overscan past the window's right and
+                    // bottom edges, so a backdrop near them, such as fullscreen's veil under the
+                    // controls, would blur in nothing there and let the desktop through. The
+                    // stage carries on past those edges instead, where the window never shows it.
                     this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(viewport.height)
+                            .w(viewport.width * 2.)
+                            .h(viewport.height)
+                            .bg(stage),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(viewport.width)
+                            .top_0()
+                            .w(viewport.width)
+                            .h(viewport.height)
+                            .bg(stage),
+                    )
+                    .child(
                         div()
                             .absolute()
                             .top_0()
@@ -306,19 +431,16 @@ impl Render for Ambient {
     }
 }
 
-/// Waits out display ticks until the next drift frame is due, then redraws `field`.
-fn wait_for_drift(field: WeakEntity<Ambient>, drawn: Instant, window: &mut Window) {
-    window.on_next_frame(move |window, cx| {
-        if drawn.elapsed().as_secs_f32() < 1. / DRIFT_RATE - DRIFT_SLACK {
-            return wait_for_drift(field, drawn, window);
-        }
-        field
-            .update(cx, |field, cx| {
-                field.pacing = false;
-                cx.notify();
-            })
-            .ok();
-    });
+/// Whether what fullscreen shows plays, here or on the device that has playback.
+fn playing(cx: &App) -> bool {
+    let playback = Sonora::global(cx).playback.read(cx);
+    match playback.steered(cx) {
+        Some(elsewhere) => elsewhere.state.playing,
+        None => matches!(
+            playback.state(),
+            PlaybackState::Playing | PlaybackState::Loading
+        ),
+    }
 }
 
 /// Whether the ambient background is on. Fullscreen reads it for the frosted
@@ -358,6 +480,21 @@ fn shaded(color: Hsla) -> Hsla {
         g: rgba.g * kept,
         b: rgba.b * kept,
         a: rgba.a,
+    })
+}
+
+/// Whether every channel of `painted` sits within `SETTLED` of `target`.
+fn settled(painted: [Hsla; COLORS], target: [Hsla; COLORS]) -> bool {
+    painted.iter().zip(target.iter()).all(|(painted, target)| {
+        let (painted, target) = (Rgba::from(*painted), Rgba::from(*target));
+        [
+            painted.r - target.r,
+            painted.g - target.g,
+            painted.b - target.b,
+            painted.a - target.a,
+        ]
+        .iter()
+        .all(|gap| gap.abs() <= SETTLED)
     })
 }
 

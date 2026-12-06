@@ -27,15 +27,15 @@ SonoraX is an unofficial community fork with its own public source, Windows, Lin
     <table>
       <tr>
         <td colspan="2">
-          <img width="1556" height="967" alt="image" src="https://github.com/user-attachments/assets/c797cb19-9631-45b0-91b6-695f28f4143d" />
+          <img width="1660" height="1030" alt="Fullscreen lyrics of The Emptiness Machine" src="./.github/screenshots/now-playing.png" />
         </td>
       </tr>
       <tr>
         <td width="50%">
-          <img width="1555" height="966" alt="image" src="https://github.com/user-attachments/assets/b556bcd0-2823-485f-83f3-41e1099fdc45" />
+          <img width="1660" height="1030" alt="The Eternal Blue album with the queue open" src="./.github/screenshots/album.png" />
         </td>
         <td width="50%">
-          <img width="1555" height="966" alt="image" src="https://github.com/user-attachments/assets/f27400ab-9264-4d82-9a70-e0a60e0c3a5f" />
+          <img width="1660" height="1030" alt="The Kinokoteikoku artist page with romanized lyrics" src="./.github/screenshots/artist.png" />
         </td>
       </tr>
       <tr>
@@ -87,7 +87,7 @@ chmod +x SonoraX-*.AppImage
 
 ### Nightly
 
-Preview builds for Windows, Linux and macOS are published at [SonoraX Nightly](https://github.com/RoxyZ7/SonoraX/releases/tag/nightly). Nightly builds update from the nightly channel.
+Preview builds for Windows, Linux and macOS are published at [SonoraX Nightly](https://github.com/RoxyZ7/SonoraX/releases/tag/nightly-build). Nightly builds update from the nightly channel.
 ## Community
 
 Feel free to join our [Discord](https://discord.gg/a8N8Tx23rV) server and [Matrix](https://matrix.to/#/#sonora:nolight.dev) space.
@@ -99,25 +99,27 @@ Discord is the primary one, but we do have a Matrix bridge.
 
 | Language | Translated | Coverage |
 | --- | --- | --- |
-| English (`en-US`) | 1461/1461 | 100% |
-| Deutsch (`de`) | 1106/1461 | 76% |
-| Español (`es`) | 1104/1461 | 76% |
-| Français (`fr`) | 1105/1461 | 76% |
-| Italiano (`it`) | 1104/1461 | 76% |
-| Bahasa Indonesia (`id`) | 1104/1461 | 76% |
-| 日本語 (`ja`) | 1104/1461 | 76% |
-| 한국어 (`ko`) | 1428/1461 | 98% |
-| Русский (`ru`) | 1216/1461 | 83% |
-| Українська (`uk`) | 1106/1461 | 76% |
-| Polski (`pl`) | 1106/1461 | 76% |
-| Čeština (`cs`) | 1104/1461 | 76% |
-| Português (Brasil) (`pt-BR`) | 1104/1461 | 76% |
-| Português (Portugal) (`pt-PT`) | 1104/1461 | 76% |
-| 简体中文 (`zh-CN`) | 1104/1461 | 76% |
-| Türkçe (`tr`) | 1428/1461 | 98% |
-| Shqip (`sq`) | 1104/1461 | 76% |
-| ภาษาไทย (`th`) | 1461/1461 | 100% |
-| Tiếng Việt (`vi`) | 1339/1461 | 92% |
+| English (`en-US`) | 1543/1543 | 100% |
+| Deutsch (`de`) | 1426/1543 | 92% |
+| Español (`es`) | 1459/1543 | 95% |
+| Català (`ca`) | 1459/1543 | 95% |
+| Français (`fr`) | 1426/1543 | 92% |
+| Italiano (`it`) | 1426/1543 | 92% |
+| Bahasa Indonesia (`id`) | 1480/1543 | 96% |
+| 日本語 (`ja`) | 1426/1543 | 92% |
+| 한국어 (`ko`) | 1505/1543 | 98% |
+| Русский (`ru`) | 1428/1543 | 93% |
+| Українська (`uk`) | 1426/1543 | 92% |
+| Polski (`pl`) | 1426/1543 | 92% |
+| Čeština (`cs`) | 1501/1543 | 97% |
+| Português (Brasil) (`pt-BR`) | 1426/1543 | 92% |
+| Português (Portugal) (`pt-PT`) | 1426/1543 | 92% |
+| 简体中文 (`zh-CN`) | 1426/1543 | 92% |
+| Türkçe (`tr`) | 1426/1543 | 92% |
+| Shqip (`sq`) | 1426/1543 | 92% |
+| ภาษาไทย (`th`) | 1543/1543 | 100% |
+| Tiếng Việt (`vi`) | 1426/1543 | 92% |
+| فارسی (`fa`) | 1434/1543 | 93% |
 
 <!-- i18n:end -->
 
@@ -136,14 +138,16 @@ Discord is the primary one, but we do have a Matrix bridge.
 SonoraX is built on Sonora and uses the help of some incredible open-source projects, including:
 
 - [Zed](https://github.com/zed-industries/zed) — a wonderful editor (~~ab~~)used by all core team members. Conveniently provides `gpui` — their native Rust rendering stack.
-- [librespot](https://github.com/librespot-org/librespot) — Spotify playback and library integration.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) — certain YouTube ideas implemented in [ytmusic-rs](https://github.com/sonorahq/ytmusic-rs) :)
 
 ## Code signing policy
 
 GitHub Actions builds the SonoraX Windows executables and installers without Authenticode
-signatures. The macOS app uses an ad hoc signature. Each GitHub release includes
+signatures. The macOS app uses an ad hoc signature when no Developer ID certificate is configured. Each GitHub release includes
 `SHA256SUMS` so you can verify downloaded files.
+
+What Sonora sends over the network, and to whom, is described in the
+[privacy policy](docs/PRIVACY.md).
 
 ## License
 
@@ -161,4 +165,4 @@ Open Font License 1.1) and four interchangeable icon sets:
 [Remix Icon](https://remixicon.com) 4.8.0 (Apache 2.0) and the
 [Solar](https://www.figma.com/community/file/1166831539721848736) Linear set
 (CC BY 4.0, by 480 Design). Each pack keeps its licence beside its files in
-`assets/icons`. `THIRD-PARTY.md` lists every bundled dependency.
+`assets/icons`. [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md) lists every bundled dependency.

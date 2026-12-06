@@ -626,10 +626,10 @@ fn snap_to_vocal_onset(ms: i64, min_ms: i64, max_ms: i64, flux: &[f32]) -> i64 {
     }
     let mut best_idx = center;
     let mut best_score = 0.0_f32;
-    for idx in lo..=hi {
+    for (idx, &val) in flux.iter().enumerate().take(hi + 1).skip(lo) {
         let dist = idx.abs_diff(center) as f32;
         let weight = 1.0 - dist * 0.04;
-        let score = flux[idx] * weight;
+        let score = val * weight;
         if score > best_score {
             best_score = score;
             best_idx = idx;
@@ -706,12 +706,12 @@ fn extract_transcript_chars(
                     (from, raw_to.max(from), dtw_ms.is_some())
                 })
                 .collect();
-            if tok_times.is_empty() {
-                if let Some(span) = segment.offsets.filter(|span| {
+            if tok_times.is_empty()
+                && let Some(span) = segment.offsets.filter(|span| {
                     span.from >= 0 && span.to >= span.from && span.from < duration_ms
-                }) {
-                    tok_times.push((span.from, span.to.min(duration_ms), false));
-                }
+                })
+            {
+                tok_times.push((span.from, span.to.min(duration_ms), false));
             }
             if tok_times.is_empty() {
                 continue;
@@ -808,11 +808,10 @@ fn estimate_global_offset(chars: &[char], times: &[(i64, i64)], lines: &[LyricsL
         let max_err = if is_thai { 3 } else { 2 };
         if let Some((mapped, _)) =
             align_line_chars(&chars[lo..hi], &times[lo..hi], &target, raw_start, max_err)
+            && let Some(first_h) = mapped.iter().find_map(|&m| m)
         {
-            if let Some(first_h) = mapped.iter().find_map(|&m| m) {
-                let matched_ms = times[lo + first_h].0;
-                deltas.push(matched_ms - raw_start);
-            }
+            let matched_ms = times[lo + first_h].0;
+            deltas.push(matched_ms - raw_start);
         }
     }
     if deltas.len() < 4 {
@@ -945,12 +944,12 @@ fn align_words(
             let t0 = char_times[a].0;
             let t1 = char_times[b].0.max(t0);
             let span = (b - a) as f64;
-            for i in (a + 1)..b {
+            for (i, slot) in char_times.iter_mut().enumerate().take(b).skip(a + 1) {
                 let f0 = (i - a) as f64 / span;
                 let f1 = (i + 1 - a) as f64 / span;
                 let s = t0 + ((t1 - t0) as f64 * f0).round() as i64;
                 let e = t0 + ((t1 - t0) as f64 * f1).round() as i64;
-                char_times[i] = (s, e.max(s));
+                *slot = (s, e.max(s));
             }
         }
         for i in (last_a + 1)..target.len() {
@@ -1070,8 +1069,8 @@ fn align_line_chars(
     let mut start_col = vec![0usize; (m + 1) * cols];
     let mut back = vec![0u8; (m + 1) * cols];
 
-    for j in 0..=n {
-        start_col[j] = j;
+    for (j, slot) in start_col.iter_mut().enumerate().take(n + 1) {
+        *slot = j;
     }
     for i in 1..=m {
         dp[i * cols] = i as u16;

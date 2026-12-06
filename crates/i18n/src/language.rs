@@ -1,5 +1,9 @@
 use unic_langid::{LanguageIdentifier, langid};
 
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+}
+
 pub const AUTO: &str = "auto";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +12,7 @@ pub enum Language {
     English,
     German,
     Spanish,
+    Catalan,
     French,
     Italian,
     Indonesian,
@@ -24,13 +29,15 @@ pub enum Language {
     Albanian,
     Thai,
     Vietnamese,
+    Persian,
 }
 
 impl Language {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::English,
         Self::German,
         Self::Spanish,
+        Self::Catalan,
         Self::French,
         Self::Italian,
         Self::Indonesian,
@@ -47,6 +54,7 @@ impl Language {
         Self::Albanian,
         Self::Thai,
         Self::Vietnamese,
+        Self::Persian,
     ];
 
     pub fn id(self) -> &'static str {
@@ -54,6 +62,7 @@ impl Language {
             Self::English => "en-US",
             Self::German => "de",
             Self::Spanish => "es",
+            Self::Catalan => "ca",
             Self::French => "fr",
             Self::Italian => "it",
             Self::Indonesian => "id",
@@ -70,6 +79,7 @@ impl Language {
             Self::Albanian => "sq",
             Self::Thai => "th",
             Self::Vietnamese => "vi",
+            Self::Persian => "fa",
         }
     }
 
@@ -78,6 +88,7 @@ impl Language {
             Self::English => "English",
             Self::German => "Deutsch",
             Self::Spanish => "Español",
+            Self::Catalan => "Català",
             Self::French => "Français",
             Self::Italian => "Italiano",
             Self::Indonesian => "Bahasa Indonesia",
@@ -94,6 +105,7 @@ impl Language {
             Self::Albanian => "Shqip",
             Self::Thai => "ภาษาไทย",
             Self::Vietnamese => "Tiếng Việt",
+            Self::Persian => "فارسی",
         }
     }
 
@@ -127,6 +139,7 @@ impl Language {
             Self::English => langid!("en-US"),
             Self::German => langid!("de"),
             Self::Spanish => langid!("es"),
+            Self::Catalan => langid!("ca"),
             Self::French => langid!("fr"),
             Self::Italian => langid!("it"),
             Self::Indonesian => langid!("id"),
@@ -143,31 +156,12 @@ impl Language {
             Self::Albanian => langid!("sq"),
             Self::Thai => langid!("th"),
             Self::Vietnamese => langid!("vi"),
+            Self::Persian => langid!("fa"),
         }
     }
 
-    pub(crate) fn source(self) -> &'static str {
-        match self {
-            Self::English => include_str!("../../../assets/i18n/en-US/main.ftl"),
-            Self::German => include_str!("../../../assets/i18n/de/main.ftl"),
-            Self::Spanish => include_str!("../../../assets/i18n/es/main.ftl"),
-            Self::French => include_str!("../../../assets/i18n/fr/main.ftl"),
-            Self::Italian => include_str!("../../../assets/i18n/it/main.ftl"),
-            Self::Indonesian => include_str!("../../../assets/i18n/id/main.ftl"),
-            Self::Japanese => include_str!("../../../assets/i18n/ja/main.ftl"),
-            Self::Korean => include_str!("../../../assets/i18n/ko/main.ftl"),
-            Self::Russian => include_str!("../../../assets/i18n/ru/main.ftl"),
-            Self::Ukrainian => include_str!("../../../assets/i18n/uk/main.ftl"),
-            Self::Polish => include_str!("../../../assets/i18n/pl/main.ftl"),
-            Self::Czech => include_str!("../../../assets/i18n/cs/main.ftl"),
-            Self::PortugueseBrazilian => include_str!("../../../assets/i18n/pt-BR/main.ftl"),
-            Self::PortugueseEuropean => include_str!("../../../assets/i18n/pt-PT/main.ftl"),
-            Self::ChineseSimplified => include_str!("../../../assets/i18n/zh-CN/main.ftl"),
-            Self::Turkish => include_str!("../../../assets/i18n/tr/main.ftl"),
-            Self::Albanian => include_str!("../../../assets/i18n/sq/main.ftl"),
-            Self::Thai => include_str!("../../../assets/i18n/th/main.ftl"),
-            Self::Vietnamese => include_str!("../../../assets/i18n/vi/main.ftl"),
-        }
+    pub(crate) fn sources(self) -> &'static [(&'static str, &'static str)] {
+        generated::sources(self.id())
     }
 }
 

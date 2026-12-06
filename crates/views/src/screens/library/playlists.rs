@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis};
+use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
 use gpui::{AnyElement, App, Entity, TextAlign};
 use i18n::t;
@@ -9,13 +9,16 @@ use state::{
     Collection, Library, LibraryPart, LibraryState, Network, Origin, Playback, Shelf, Sonora,
 };
 use ui::rank::{ESSENTIAL, HANDY, NICE, SPARE};
-use ui::{Cell, ColumnSpec, Menu, Pin, TableSource, Width};
+use ui::{Cell, ColumnSpec, Menu, Pin, Sort, TableSource, Width};
 
 use crate::shared::blend::{self, Joined, Reach};
 use crate::shared::cells::{self, DATE, NUMBER, TRAILING};
 use crate::shared::menus::playlist_menu;
 use crate::shared::pins::Pinned as _;
 use crate::shared::text::{folded, holds};
+
+use super::albums::stops;
+use super::sort_folded;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlaylistField {
@@ -77,6 +80,8 @@ pub(super) struct PlaylistSource {
     library: Entity<Library>,
     playback: Entity<Playback>,
     owned: bool,
+    /// The span of track counts the Tracks filter keeps, or every playlist while it is unset.
+    tracks_span: Option<(f32, f32)>,
     /// Keep only playlists that were downloaded whole.
     downloaded: bool,
     /// The shelf the Local only or Streaming only filter keeps the playlists to.
@@ -89,6 +94,7 @@ impl PlaylistSource {
             library,
             playback,
             owned: false,
+            tracks_span: None,
             downloaded: false,
             reach: Reach::default(),
         }
@@ -116,6 +122,16 @@ impl PlaylistSource {
     /// The playlists of both shelves, the streaming ones first.
     fn playlists<'a>(&self, cx: &'a App) -> Joined<'a, Playlist> {
         blend::joined(self.library.read(cx), LibraryState::playlists)
+    }
+
+    /// Every track count the playlists have, in order and without repeats. A playlist that
+    /// reports no tracks is left out, since most providers report zero when they do not know.
+    fn counts(&self, cx: &App) -> Vec<f32> {
+        stops(
+            self.playlists(cx)
+                .iter()
+                .map(|playlist| playlist.track_count as f32),
+        )
     }
 
     /// Whether offline mode keeps every playlist to its downloads, which holds only while there
@@ -146,18 +162,50 @@ impl TableSource for PlaylistSource {
         self.playlists(cx).get(row).is_some_and(|playlist| {
             (!self.owned || playlist.owned)
                 && self.reach.keeps(&playlist.id)
+                && self.tracks_span.is_none_or(|(low, high)| {
+                    let count = playlist.track_count as f32;
+                    playlist.track_count > 0 && count >= low - 0.5 && count <= high + 0.5
+                })
                 && (!(self.downloaded || Network::downloads_only(Shelf::of(&playlist.id), cx))
                     || downloaded(&playlist.id, cx))
                 && (holds(&playlist.name, query) || holds(&playlist.owner, query))
         })
     }
 
+    fn sort(&self, field: PlaylistField, direction: Sort, rows: &mut [usize], cx: &App) {
+        match field {
+            PlaylistField::Name => sort_folded(rows, direction, self.playlists(cx), |p| &p.name),
+            PlaylistField::Owner => sort_folded(rows, direction, self.playlists(cx), |p| &p.owner),
+            _ => match direction {
+                Sort::Ascending => rows.sort_by(|&a, &b| self.compare(field, a, b, cx)),
+                Sort::Descending => rows.sort_by(|&a, &b| self.compare(field, b, a, cx)),
+            },
+        }
+    }
+
     fn filter_axes(&self, cx: &App) -> Vec<Filter> {
-        let mut axes = vec![Filter::Flag(FlagAxis {
+        let mut axes = Vec::new();
+        let counts = self.counts(cx);
+        if let (Some(first), Some(last)) = (counts.first(), counts.last()) {
+            let bounds = (*first, *last);
+            let value = self.tracks_span.unwrap_or(bounds);
+            axes.push(Filter::Range(
+                RangeAxis {
+                    key: "filter-tracks",
+                    label: t!("filter-tracks"),
+                    bounds,
+                    value,
+                    unit: Unit::Plain,
+                    values: Some(counts),
+                }
+                .clamped(),
+            ));
+        }
+        axes.push(Filter::Flag(FlagAxis {
             key: "filter-owned",
             label: t!("filter-owned"),
             on: self.owned,
-        })];
+        }));
         // Offline mode already keeps the shelf to its downloads, so the filter would do nothing.
         let offered = self.downloaded || !Sonora::global(cx).downloads.read(cx).is_empty();
         if offered && !self.downloads_only(cx) {
@@ -176,6 +224,10 @@ impl TableSource for PlaylistSource {
             return true;
         }
         match change {
+            FilterChange::Range("filter-tracks", value) => {
+                self.tracks_span = Some(value);
+                true
+            }
             FilterChange::Flag("filter-owned", value) => {
                 self.owned = value;
                 true
@@ -186,6 +238,7 @@ impl TableSource for PlaylistSource {
             }
             FilterChange::Reset => {
                 self.owned = false;
+                self.tracks_span = None;
                 self.downloaded = false;
                 self.reach = Reach::default();
                 true
@@ -195,7 +248,7 @@ impl TableSource for PlaylistSource {
     }
 
     fn filtered(&self, _cx: &App) -> bool {
-        self.owned || self.downloaded || self.reach.active()
+        self.owned || self.tracks_span.is_some() || self.downloaded || self.reach.active()
     }
 
     fn playing(&self, row: usize, cx: &App) -> bool {
@@ -253,6 +306,7 @@ impl TableSource for PlaylistSource {
                     playlist.owner.clone(),
                     muted,
                     Destination::User(playlist.owner_id.clone().into()),
+                    None,
                 ),
             },
             PlaylistField::TrackCount => match playlist.track_count == 0 && !playlist.owned {

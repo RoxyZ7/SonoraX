@@ -5,8 +5,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, MouseUpEvent, SharedString, Window, div, relative};
 use i18n::t;
 use music::drm::Origin;
+use music::features::{SkipSegments, Transcodes};
 use music::{Codec, Encoding, Offer, Quality, Transcode};
-use state::{CdmState, Sleep, SoloistState};
+use state::{CdmState, Shelf, Sleep, SoloistState};
 use ui::{ActiveTheme as _, Button, MenuItem, OptionCard, Picker, Scrubber, Switch, Text};
 
 use super::rows::{Announced as _, grid, segmented};
@@ -32,40 +33,31 @@ const SLEEP_LAST: usize = (SLEEP_MAX_MINUTES - SLEEP_MIN_MINUTES + 1) as usize
 
 impl SettingsView {
     pub(super) fn playback_groups(&self, cx: &App) -> Vec<Group> {
-        let capabilities = self.session.read(cx).capabilities();
+        let session = self.session.read(cx);
+        let features = session.features_of(Shelf::Streaming);
         let mut playing = vec![Slot::Normalisation, Slot::Gapless, Slot::Crossfade];
-        if self.session.read(cx).provider_slug() == Some("youtube") {
+        if features.has::<dyn SkipSegments>() {
             playing.push(Slot::SponsorBlock);
         }
         playing.extend([Slot::Sleep, Slot::StayAwake]);
-        let mut groups = vec![Group::new("settings-group-playing", "icons/play.svg").rows(playing)];
+        let mut groups = vec![Group::new("settings-group-playing").rows(playing)];
         // one level is nothing to choose between, so it is stated in a row rather than offered
-        match capabilities.qualities.len() {
+        match session.qualities().len() {
             0 => {}
-            1 => groups.push(
-                Group::new("settings-stream-quality", "icons/disc-3.svg")
-                    .rows([Slot::StreamQuality]),
-            ),
-            _ => groups.push(
-                Group::new("settings-stream-quality", "icons/disc-3.svg")
-                    .cards(Slot::StreamQuality),
-            ),
+            1 => groups.push(Group::new("settings-stream-quality").rows([Slot::StreamQuality])),
+            _ => groups.push(Group::new("settings-stream-quality").cards(Slot::StreamQuality)),
         }
-        if capabilities.transcode {
+        if features.has::<Transcodes>() {
             groups.push(
-                Group::new("settings-group-streaming", "icons/refresh-cw.svg")
+                Group::new("settings-group-streaming")
                     .rows([Slot::StreamFormat, Slot::StreamBitrate]),
             );
         }
         if self.drm.read(cx).shown(cx) {
-            groups.push(
-                Group::new("settings-group-protected", "icons/lock.svg").rows([Slot::Widevine]),
-            );
+            groups.push(Group::new("settings-group-protected").rows([Slot::Widevine]));
         }
         if self.soloist.read(cx).shown(cx) {
-            groups.push(
-                Group::new("settings-group-soloist", "icons/headphones.svg").rows([Slot::Soloist]),
-            );
+            groups.push(Group::new("settings-group-soloist").rows([Slot::Soloist]));
         }
         groups.extend(self.sessions_groups(cx));
         groups.extend(self.connect_groups(cx));
@@ -180,14 +172,11 @@ impl SettingsView {
             .items_center()
             .gap_3()
             .child(
-                ui::spoken(
-                    "settings-cache-size-value",
-                    t!("settings-cache-size-value", count = current),
-                )
-                .flex_none()
-                .w(theme.metrics.cover * SLEEP_LABEL)
-                .whitespace_nowrap()
-                .text_right(),
+                ui::spoken("settings-cache-size-value", t!("unit-gb", value = current))
+                    .flex_none()
+                    .w(theme.metrics.cover * SLEEP_LABEL)
+                    .whitespace_nowrap()
+                    .text_right(),
             )
             .child(
                 div()
@@ -198,7 +187,7 @@ impl SettingsView {
                     .child(
                         Scrubber::new(&self.cache, fraction)
                             .name(t!("settings-cache-size"))
-                            .value(t!("settings-cache-size-value", count = current))
+                            .value(t!("unit-gb", value = current))
                             .colors(
                                 theme.progress_bar,
                                 theme.muted_foreground.opacity(0.3),
@@ -227,7 +216,7 @@ impl SettingsView {
     /// offered since there is nothing to choose between.
     pub(super) fn stream_quality_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let offers = self.session.read(cx).capabilities().qualities;
+        let offers = self.session.read(cx).qualities();
         let current = self.playback.read(cx).quality().within(offers);
         let encoding = offers
             .iter()
@@ -247,7 +236,7 @@ impl SettingsView {
     /// One card per level the signed-in service streams at, lowest first, each saying what it
     /// streams as. A saved level the service lacks shows as the one it plays instead.
     pub(super) fn quality_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let offers = self.session.read(cx).capabilities().qualities;
+        let offers = self.session.read(cx).qualities();
         let current = self.playback.read(cx).quality().within(offers);
         let mut ladder = offers.to_vec();
         ladder.sort_by_key(|offer| offer.quality);
@@ -478,23 +467,12 @@ impl SettingsView {
                 )
             });
 
-        div()
-            .flex()
-            .flex_col()
-            .child(self.row(t!("settings-widevine"), action.into_any_element()))
-            .when(offerable, |row| {
-                row.child(
-                    div()
-                        .id("settings-widevine-detail")
-                        .role(Role::Paragraph)
-                        .aria_label(detail.clone())
-                        .pb_5()
-                        .text_color(theme.muted_foreground)
-                        .text_size(theme.text(Text::Label))
-                        .child(detail),
-                )
-            })
-            .into_any_element()
+        let row = super::Row::new(t!("settings-widevine"), action.into_any_element());
+        match offerable {
+            true => row.detail(detail),
+            false => row,
+        }
+        .into_any_element()
     }
 }
 
@@ -503,15 +481,15 @@ impl SettingsView {
     /// Soloist on this computer. Not set up, it offers the setup. Set up, it names the build and
     /// carries the switch that turns Soloist on and off without undoing the setup. Remove is
     /// offered whenever the program is on disk, a setup left halfway included. The explanation
-    /// wraps below the row either way, since it is where the listener learns what Soloist
-    /// changes before they turn it on and after.
+    /// waits behind the row's info mark either way, since it is where the listener learns what
+    /// Soloist changes before they turn it on and after.
     pub(super) fn soloist_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let state = self.soloist.read(cx).state().clone();
         let removable = self.soloist.read(cx).installed()
             && matches!(state, SoloistState::Off | SoloistState::Ready(_));
         let note = match &state {
-            SoloistState::Looking => t!("settings-soloist-looking"),
+            SoloistState::Looking => t!("settings-looking"),
             SoloistState::Off => t!("settings-soloist-off"),
             SoloistState::Setup(_) => t!("settings-soloist-setting-up"),
             SoloistState::Ready(build) => {
@@ -570,20 +548,8 @@ impl SettingsView {
                 )
             });
 
-        div()
-            .flex()
-            .flex_col()
-            .child(self.row(t!("settings-soloist"), action.into_any_element()))
-            .child(
-                div()
-                    .id("settings-soloist-detail")
-                    .role(Role::Paragraph)
-                    .aria_label(detail.clone())
-                    .pb_5()
-                    .text_color(theme.muted_foreground)
-                    .text_size(theme.text(Text::Label))
-                    .child(detail),
-            )
+        super::Row::new(t!("settings-soloist"), action.into_any_element())
+            .detail(detail)
             .into_any_element()
     }
 }
@@ -592,7 +558,7 @@ impl SettingsView {
 /// Shared by the row and its search entry.
 pub(super) fn widevine_copy(state: &CdmState) -> (&'static str, &'static str) {
     match state {
-        CdmState::Looking => ("settings-widevine-detail", "settings-widevine-looking"),
+        CdmState::Looking => ("settings-widevine-detail", "settings-looking"),
         CdmState::Ready(Origin::Configured) => {
             ("settings-widevine-detail", "settings-widevine-configured")
         }
@@ -605,8 +571,8 @@ pub(super) fn widevine_copy(state: &CdmState) -> (&'static str, &'static str) {
         CdmState::Wanted | CdmState::Offered(_) => {
             ("settings-widevine-none", "settings-widevine-asking")
         }
-        CdmState::Offering => ("settings-widevine-none", "settings-widevine-fetching"),
-        CdmState::Installing => ("settings-widevine-none", "settings-widevine-installing"),
+        CdmState::Offering => ("settings-widevine-none", "settings-downloading"),
+        CdmState::Installing => ("settings-widevine-none", "settings-installing"),
         CdmState::Declined | CdmState::Missing => {
             ("settings-widevine-none", "settings-widevine-missing")
         }
@@ -735,7 +701,7 @@ pub(super) fn codec_key(codec: Option<Codec>) -> &'static str {
 
 pub(super) fn bitrate_label(bitrate: Option<u32>) -> SharedString {
     match bitrate {
-        Some(kbps) => t!("settings-stream-bitrate-value", kbps = i64::from(kbps)),
+        Some(kbps) => t!("unit-kbps", value = i64::from(kbps)),
         None => t!("settings-stream-bitrate-unlimited"),
     }
 }

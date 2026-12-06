@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, DispatchPhase, Display, ElementId, GlobalElementId,
-    InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Position, SharedString, Style,
-    TextLayout, Window, anchored, canvas, div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, DispatchPhase, Display, ElementId, EntityId,
+    GlobalElementId, InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Position, SharedString,
+    Style, TextLayout, Window, anchored, canvas, div, point, px,
 };
 
 use crate::metrics::Text;
@@ -18,6 +18,9 @@ const OFFSET: Pixels = px(6.);
 /// How long the pointer rests on an element before a perched tooltip shows. Long enough that
 /// a pointer pausing on its way to a click raises none.
 const DELAY: Duration = Duration::from_millis(800);
+/// How wide a tooltip grows before its words wrap onto another line, so a long description
+/// reads as a short paragraph rather than a strip across the window.
+const MAX_WIDTH: Pixels = px(280.);
 
 /// Where a tooltip sits relative to the element that owns it.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -88,6 +91,7 @@ impl Render for Tooltip {
         let theme = *cx.theme();
         let follow = self.perch == Perch::Follow;
         let bubble = div()
+            .max_w(MAX_WIDTH)
             .px_2()
             .py_1()
             .rounded(theme.radius)
@@ -100,7 +104,7 @@ impl Render for Tooltip {
                 true => self.text.clone(),
                 false => i18n::lookup(&self.text, None),
             })
-            .when(follow, |this| this.child(tracker()));
+            .when(follow, |this| this.child(tracker(cx.entity_id())));
 
         match follow {
             true => anchored()
@@ -116,14 +120,6 @@ impl Render for Tooltip {
             }
             .into_any_element(),
         }
-    }
-}
-
-impl IntoElement for Beside {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -279,14 +275,15 @@ fn inside(start: Pixels, len: Pixels, limit: Pixels, margin: Pixels) -> Pixels {
     start.min(limit - margin - len).max(margin)
 }
 
-/// Redraws the window on every pointer move so a following tooltip renders at the new position.
-fn tracker() -> impl IntoElement {
+/// Notifies the tooltip `view` on every pointer move so a following tooltip renders at the new
+/// position. Only the tooltip is dirtied, so cached views under it replay instead of rebuilding.
+fn tracker(view: EntityId) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |_, _, window, _| {
-            window.on_mouse_event(|_: &MouseMoveEvent, phase, window, _| {
+        move |_, _, window, _| {
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    window.refresh();
+                    cx.notify(view);
                 }
             })
         },
