@@ -176,6 +176,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: release-engine-${{ matrix.target }}
+          path: dist/SonoraX-lyrics-engine-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
   # The executable is signed before the installer that wraps it is built, and the installer is
   # signed after. This runs apart from the build because every request under the SignPath
   # Foundation certificate waits for a manual approval.
@@ -287,13 +294,6 @@ jobs:
         with:
           name: release-${{ matrix.target }}
           path: dist/*
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: release-engine-${{ matrix.target }}
-          path: dist/SonoraX-lyrics-engine-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   bundle:
@@ -890,7 +890,7 @@ jobs:
 
   release:
     needs: [build, windows, bundle, appimage, flatpak, flatpak-repo]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' && needs.windows.result == 'success' && needs.bundle.result == 'success' && needs.appimage.result == 'success' && needs.flatpak.result == 'success' && (needs.flatpak-repo.result == 'success' || needs.flatpak-repo.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
