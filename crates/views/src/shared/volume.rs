@@ -7,7 +7,7 @@ use i18n::t;
 use state::Playback;
 use ui::{
     ActiveTheme as _, Button, Fading as _, GLASS_BLUR, GLASS_FILL, Rising as _, Scrubber,
-    ScrubberState,
+    ScrubberState, Themed,
 };
 
 use crate::shared::transport::{NOTCH, percent, volume_icon};
@@ -265,7 +265,8 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     ),
                 );
 
-            this.child(deferred(
+            this.child(deferred(Themed::new(
+                theme,
                 div()
                     .id("volume-zone")
                     .absolute()
@@ -306,6 +307,6 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                                     .rising("volume-rise"),
                             ),
                     ),
-            ))
+            )))
         })
 }

@@ -16,7 +16,7 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{App, Context, EventEmitter, Hsla, Pixels, Render, Rgba, Task, Window, div};
+use gpui::{App, Context, EventEmitter, Hsla, Pixels, Render, Rgba, Task, Window, div, px};
 use state::{PlaybackState, Sonora};
 use ui::{ActiveTheme as _, CoverPalette, Theme};
 
@@ -390,6 +390,7 @@ impl Render for Ambient {
                 Some(_) => this.child(waves),
                 None => {
                     let viewport = window.viewport_size();
+                    let scale = window.scale_factor();
                     // gpui keeps a scaled layer out of the overscan past the window's right and
                     // bottom edges, so a backdrop near them, such as fullscreen's veil under the
                     // controls, would blur in nothing there and let the desktop through. The
@@ -417,8 +418,8 @@ impl Render for Ambient {
                             .absolute()
                             .top_0()
                             .left_0()
-                            .w((viewport.width / FIELD_SHRINK).ceil())
-                            .h((viewport.height / FIELD_SHRINK).ceil())
+                            .w(field_side(viewport.width, scale))
+                            .h(field_side(viewport.height, scale))
                             .layer_scale(FIELD_SHRINK)
                             .layer_scale_origin(gpui::point(0., 0.))
                             .child(waves.when_some(
@@ -429,6 +430,14 @@ impl Render for Ambient {
                 }
             })
     }
+}
+
+/// The logical length of one side of the shrunken field, a whole number of device pixels that
+/// reaches the window's own `side` once stretched by `FIELD_SHRINK`. A plain logical quarter can
+/// snap below that and leave a line of whatever lies behind the window along its bottom or right.
+fn field_side(side: Pixels, scale: f32) -> Pixels {
+    let device = (f32::from(side) * scale).round();
+    px((device / FIELD_SHRINK).ceil() / scale)
 }
 
 /// Whether what fullscreen shows plays, here or on the device that has playback.

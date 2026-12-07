@@ -28,14 +28,20 @@ fn flowing_rim(input: ShaderInput) -> vec4<f32> {
     let bass = smoothstep(0.04, 0.75, input.params[0].y);
     let highs = smoothstep(0.025, 0.58, input.params[0].z);
     let far = size - p;
-    let depth = min(min(p.x, p.y), min(far.x, far.y));
+    let corner = max(min(p, far), vec2<f32>(0.0));
+    let raw_depth = min(corner.x, corner.y);
+    let depth = select(
+        0.0,
+        pow(pow(corner.x, -4.0) + pow(corner.y, -4.0), -0.25),
+        raw_depth > 0.001,
+    );
     let unit = max(min(size.x, size.y) / 1080.0, 0.5);
     let inset = depth / unit;
     if inset >= 180.0 {
         return vec4<f32>(0.0);
     }
     let perimeter = max(2.0 * (size.x + size.y), 1.0);
-    let along = edge_coordinate(p, size, depth) / perimeter;
+    let along = edge_coordinate(p, size, raw_depth) / perimeter;
     let cycle = time * 0.78 + 0.11 * sin(time * 1.36) + input.params[0].x * 0.10;
     let primary = light_packet(along, cycle, 0.14 + bass * 0.025, 0.24);
     let secondary = light_packet(along, cycle + 0.46 + 0.055 * sin(time * 1.08), 0.11, 0.21 + bass * 0.025);

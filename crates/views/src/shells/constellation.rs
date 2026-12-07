@@ -583,7 +583,7 @@ pub(super) fn scene(
     let height = viewport.height * 0.48;
     let size = point(width, height);
     let clock = (viewport.height * 0.145).clamp(rem * 2.1, rem * 7.2);
-    let album_side = (viewport.height * 0.30).min(rem * 15.);
+    let album_side = (viewport.height * 0.28).clamp(px(96.), px(300.));
 
     timeline.follow_song(
         track.as_ref().map(|track| SongArt::new(track, cx)),
@@ -731,6 +731,11 @@ pub(super) fn scene(
         .flatten();
     let ambient_focus =
         cover_focus + (incoming_focus - cover_focus) * if crossfade.is_some() { blend } else { 0. };
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let corner = crate::chrome::window_radius(Sonora::global(cx).settings.read(cx), cx, window)
+        .unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let corner = Pixels::ZERO;
 
     div()
         .flex_1()
@@ -842,6 +847,7 @@ pub(super) fn scene(
                         ],
                         [light, colors.edge[0], colors.edge[1]],
                         change,
+                        corner,
                     ))
                 }),
         )
@@ -850,7 +856,7 @@ pub(super) fn scene(
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(viewport.height * 0.055)
+                .top((viewport.height * 0.055).max(rem * 2.5))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1477,6 +1483,17 @@ fn album_card(
                 .text_shadow(trail_shadows(dark.background))
                 .child(art.title.clone()),
         )
+        .when(!art.artists.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_center()
+                    .font_family(lyric_font(&art.artists))
+                    .text_size(rem * 0.80)
+                    .text_color(dark.foreground.opacity(0.60))
+                    .text_shadow(trail_shadows(dark.background))
+                    .child(art.artists.clone()),
+            )
+        })
 }
 
 fn spoken_units(text: &str) -> f64 {

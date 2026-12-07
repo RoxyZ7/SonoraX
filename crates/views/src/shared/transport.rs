@@ -169,8 +169,15 @@ pub(crate) fn like(track: Option<&music::Track>, playback: &Entity<Playback>, cx
 /// background and so blur their hover fills. Without that background, and on
 /// the flat player bar, the blur would show nothing.
 pub(crate) fn transport(playback: &Entity<Playback>, big: bool, cx: &App) -> impl IntoElement {
-    let frosted = big && ambient::shown(cx);
+    transport_frosted(playback, big, big && ambient::shown(cx), cx)
+}
 
+pub(crate) fn transport_frosted(
+    playback: &Entity<Playback>,
+    big: bool,
+    frosted: bool,
+    cx: &App,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -308,6 +315,7 @@ fn repeat(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
             Repeat::One => "icons/repeat-one.svg",
             _ => "icons/repeat.svg",
         })
+        .blending()
         .indicator(repeat != Repeat::Off)
         .tooltip_above(match repeat {
             Repeat::Off => "player-repeat",

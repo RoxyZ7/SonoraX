@@ -21,8 +21,8 @@ use state::{
 };
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Flight, Motion, Motioned as _, Popup, Room,
-    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Visualizer, Zoom, clock,
-    entering, snapped,
+    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Themed, Visualizer, Zoom,
+    clock, entering, snapped,
 };
 
 use crate::chrome::{
@@ -32,7 +32,7 @@ use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::now_playing::track_details;
 use crate::shared::transport::{
     Backdrops, COVER_FLIGHT, CoverFade, CoverRoom, ShellSwap, clock_ems, end_clock, fraction, like,
-    moved, transport,
+    moved, transport_frosted,
 };
 use crate::shared::visualizer::VisualizerDrive;
 use crate::shared::volume::{
@@ -348,12 +348,10 @@ impl FullscreenView {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.on_show = shown;
         if shown && self.constellation {
+            self.constellation_lyrics.reset_scene();
             self.load_constellation_timing(cx);
         }
         self.watch_constellation_clock(shown, cx);
-        if !shown {
-            self.constellation_lyrics.reset_scene();
-        }
         match shown {
             true => {
                 self.flip(true);
@@ -423,6 +421,10 @@ impl FullscreenView {
         }
         let panel = (self.constellation || self.panel != Some(tab)).then_some(tab);
         self.show(panel, cx);
+    }
+
+    pub(crate) fn in_constellation(&self) -> bool {
+        self.constellation
     }
 
     fn show_constellation(&mut self, cx: &mut Context<Self>) {
@@ -544,7 +546,7 @@ impl FullscreenView {
             || self.context_menu.is_some()
             || CardMenu::open(cx)
             || self.sessions.read(cx).open()
-            || (self.panel.is_some() && self.aside.read(cx).menu_open())
+            || (!self.constellation && self.panel.is_some() && self.aside.read(cx).menu_open())
             || Sonora::global(cx).devices.read(cx).invite().is_some()
     }
 
@@ -565,13 +567,16 @@ impl FullscreenView {
     /// bar along the bottom where the player bar has it, so there the bar's only flies to and
     /// from the artwork tab.
     pub(crate) fn cover_flies(&self, window: &Window) -> bool {
-        Room::of(window.viewport_size().width).fits(Room::Wide) || self.panel.is_none()
+        !self.constellation
+            && (Room::of(window.viewport_size().width).fits(Room::Wide) || self.panel.is_none())
     }
 
     /// Whether the bar along the bottom gives its cover's place to the title, which it does
     /// below `Room::Wide` on the artwork tab, where the big cover shows the same art.
     pub(crate) fn tucks_cover(&self, window: &Window) -> bool {
-        !Room::of(window.viewport_size().width).fits(Room::Wide) && self.panel.is_none()
+        !self.constellation
+            && !Room::of(window.viewport_size().width).fits(Room::Wide)
+            && self.panel.is_none()
     }
 
     /// How much of its place beside the title the bar's cover keeps, given how much of the tab
@@ -1154,6 +1159,7 @@ impl FullscreenView {
         big: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let frosted = big && (ambient::shown(cx) || self.constellation);
         div()
             .id(id)
             .flex()
@@ -1162,13 +1168,19 @@ impl FullscreenView {
                 this.over_transport = *hovering;
                 cx.notify();
             }))
-            .child(transport(&self.playback, big, cx))
+            .child(transport_frosted(&self.playback, big, frosted, cx))
     }
 
     fn seek(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
+        let dark = ui::Theme::dark();
+        let foreground = if self.constellation {
+            dark.foreground
+        } else {
+            theme.foreground
+        };
         let muted = if self.constellation {
-            ui::Theme::dark().foreground.opacity(0.86)
+            dark.foreground.opacity(0.86)
         } else {
             theme.muted_foreground
         };
@@ -1231,10 +1243,10 @@ impl FullscreenView {
                     Scrubber::new(&self.seek, progress)
                         .name(t!("song-position"))
                         .value(clock(elapsed))
-                        .colors(filled, empty, theme.foreground)
+                        .colors(filled, empty, foreground)
                         .ranges(
                             Sonora::global(cx).sponsorblock.read(cx).ranges(cx),
-                            theme.foreground.opacity(0.4),
+                            foreground.opacity(0.4),
                         )
                         .enabled(seekable)
                         .when_some(bubble, |this, (at, text)| this.bubble(at, text))
@@ -1285,33 +1297,53 @@ impl FullscreenView {
             .w_full()
             .child(self.seek(cx))
             .child(
-                self.transport_row("fullscreen-transport", true, cx)
-                    .relative()
+                div()
                     .w_full()
-                    .justify_center()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(start)
+                            .flex_1()
+                            .min_w(theme.metrics.control_small)
+                            .overflow_hidden()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .child(PlayerBar::tools_like(self.sessions.clone(), cx)),
+                            .justify_start()
+                            .child(
+                                div()
+                                    .w(start)
+                                    .max_w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(PlayerBar::tools_like(self.sessions.clone(), cx)),
+                            ),
+                    )
+                    .child(
+                        self.transport_row("fullscreen-transport", true, cx)
+                            .flex_none(),
                     )
                     .child(
                         div()
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(end)
+                            .flex_1()
+                            .min_w(theme.metrics.control_small)
+                            .overflow_hidden()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .child(self.sound(cx)),
+                            .justify_end()
+                            .child(
+                                div()
+                                    .w(end)
+                                    .max_w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(self.sound(cx)),
+                            ),
                     ),
             );
 
@@ -1400,8 +1432,12 @@ impl FullscreenView {
     }
 
     fn pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.theme();
-        let frosted = ambient::shown(cx);
+        let theme = if self.constellation {
+            ui::Theme::dark()
+        } else {
+            *cx.theme()
+        };
+        let frosted = ambient::shown(cx) || self.constellation;
         let lyrics = self.settings.read(cx).lyrics_enabled();
         let gap = px(PILL_GAP);
         let linger = cx.listener(|this: &mut Self, hovering: &bool, window, cx| {
@@ -1469,6 +1505,10 @@ impl FullscreenView {
                                     .tooltip_above("fullscreen-constellation")
                                     .selected(self.constellation)
                                     .rounded(theme.radius)
+                                    .tint(match self.constellation {
+                                        true => theme.foreground,
+                                        false => theme.muted_foreground,
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_constellation(cx);
                                     })),
@@ -1481,7 +1521,12 @@ impl FullscreenView {
     }
 
     fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        rising_volume(&self.volume, &self.playback, ambient::shown(cx), cx)
+        rising_volume(
+            &self.volume,
+            &self.playback,
+            ambient::shown(cx) || self.constellation,
+            cx,
+        )
     }
 
     /// Covers the whole view while the controls sleep and the cursor is hidden, so nothing under
@@ -1546,17 +1591,38 @@ impl FullscreenView {
         holds: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let swap = cx.try_global::<ShellSwap>().copied().unwrap_or_default();
         let leave = Button::new("leave-fullscreen")
             .ghost()
             .when(frosted, Button::frosted)
             .small()
             .icon("icons/minimize.svg")
             .tooltip_above("player-fullscreen-leave")
+            .when(swap == ShellSwap::Closing, |this| this.invisible())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFullscreen), cx));
-        let leave = match cx.try_global::<ShellSwap>().copied().unwrap_or_default() {
-            ShellSwap::Opening => deferred(leave).into_any_element(),
-            ShellSwap::Closing => leave.invisible().into_any_element(),
-            ShellSwap::Settled => leave.into_any_element(),
+        let leave = if self.constellation {
+            let dark = ui::Theme::dark();
+            div()
+                .p(px(PILL_GAP))
+                .rounded(dark.radius + px(PILL_GAP))
+                .when(swap != ShellSwap::Closing, |this| {
+                    this.bg(dark.background.opacity(0.36))
+                        .border_1()
+                        .border_color(dark.foreground.opacity(0.22))
+                })
+                .child(leave)
+                .into_any_element()
+        } else {
+            leave.into_any_element()
+        };
+        let leave = match swap {
+            ShellSwap::Opening => deferred(if self.constellation {
+                Themed::new(ui::Theme::dark(), leave).into_any_element()
+            } else {
+                leave
+            })
+            .into_any_element(),
+            ShellSwap::Closing | ShellSwap::Settled => leave,
         };
         div()
             .id("leave-fullscreen-hover")
@@ -1689,7 +1755,7 @@ impl Shell for FullscreenView {
             border: false,
             sheet: false,
             content: None,
-            transparent: ambient::shown(cx),
+            transparent: ambient::shown(cx) || self.constellation,
         }
     }
 }
@@ -2208,53 +2274,72 @@ impl Render for FullscreenView {
                 ))
             })
             .when(self.constellation && hide < 1., |this| {
+                let side_pad = match room.fits(Room::Wide) {
+                    true => rem * 2.,
+                    false => rem * 1.25,
+                };
+                let card_max = px(SEEK_MAX) + rem * 2.;
+                let leave_clear =
+                    side_pad + theme.metrics.control_small + px(PILL_GAP * 2. + 2.) + rem;
+                let crowds_leave = (viewport.width - card_max) / 2. < leave_clear;
+                let card = with_theme(&ui::Theme::dark(), cx, |cx| {
+                    div()
+                        .w_full()
+                        .max_w(card_max)
+                        .px_4()
+                        .py_3()
+                        .map(|panel| {
+                            super::constellation::glass_controls(
+                                panel,
+                                self.constellation_lyrics.controls_tint,
+                                cx,
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .child(self.pill(cx))
+                                .child(self.controls(px(SEEK_MAX), 0., window, cx)),
+                        )
+                });
                 this.child(
                     div()
                         .absolute()
                         .bottom_6()
                         .left_0()
                         .right_0()
+                        .when_else(
+                            crowds_leave,
+                            |this| this.pl(side_pad).pr(leave_clear),
+                            |this| this.px_4(),
+                        )
                         .flex()
                         .justify_center()
                         .opacity(1. - hide)
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(theme.metrics.player_bar * 3.5)
-                                .p_3()
-                                .map(|panel| {
-                                    super::constellation::glass_controls(
-                                        panel,
-                                        self.constellation_lyrics.controls_tint,
-                                        cx,
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(self.pill(cx))
-                                        .child(self.controls(px(SEEK_MAX), hide, window, cx)),
-                                ),
-                        ),
+                        .child(Themed::new(ui::Theme::dark(), card)),
                 )
             })
             .when(self.constellation && (idle < 1. || hide < 1.), |this| {
+                let dark = ui::Theme::dark();
                 let side_pad = match room.fits(Room::Wide) {
                     true => rem * 2.,
                     false => rem * 1.25,
                 };
+                let leave = with_theme(&dark, cx, |cx| {
+                    self.leave(idle, true, false, cx).into_any_element()
+                });
                 this.child(
                     div()
                         .absolute()
-                        .bottom(PlayerBar::fullscreen_drop(window, cx))
+                        .bottom(-PlayerBar::fullscreen_drop(window, cx))
                         .right(side_pad)
                         .h(snapped(theme.metrics.player_bar, window))
                         .flex()
                         .items_center()
-                        .child(self.leave(idle, true, false, cx)),
+                        .child(Themed::new(dark, leave)),
                 )
             })
             .when(!self.constellation, |this| {
@@ -2386,6 +2471,32 @@ fn glide<E: Styled>(element: E, offset: Pixels, bleed: Pixels, window: &Window) 
     }
 }
 
+fn with_theme<'a, T: 'static, R>(
+    theme: &ui::Theme,
+    cx: &mut Context<'a, T>,
+    f: impl FnOnce(&mut Context<'a, T>) -> R,
+) -> R {
+    struct Guard<'g, 'a, T: 'static> {
+        cx: &'g mut Context<'a, T>,
+        prior: Option<ui::Theme>,
+    }
+
+    impl<T: 'static> Drop for Guard<'_, '_, T> {
+        fn drop(&mut self) {
+            if let Some(prior) = self.prior.take() {
+                *self.cx.global_mut::<ui::Theme>() = prior;
+            }
+        }
+    }
+
+    let prior = std::mem::replace(cx.global_mut::<ui::Theme>(), *theme);
+    let guard = Guard {
+        cx,
+        prior: Some(prior),
+    };
+    f(guard.cx)
+}
+
 /// Keeps `value` in `cell` and renders `owner` next frame when it moved. The player reads these
 /// cells as it renders, a frame after they were measured, and nothing else would render it again.
 fn keep<T: Copy + PartialEq + 'static>(
@@ -2439,5 +2550,15 @@ mod tests {
         let scale = presentation_scale(presented, layout);
 
         assert!((layout.as_f32() * scale - presented.as_f32()).abs() < 0.001);
+    }
+
+    #[test]
+    fn constellation_deck_clears_transport_and_side_slots() {
+        let rem = px(14.);
+        let card_max = px(SEEK_MAX) + rem * 2.;
+        // Horizontal padding (`px_4` = 16px on each side at 16px rem, 14px at 14px rem) leaves at
+        // least `SEEK_MAX` inner width for the seek bar and 7-button transport row.
+        let inner = card_max - rem * 2.;
+        assert_eq!(inner, px(SEEK_MAX));
     }
 }

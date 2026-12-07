@@ -34,6 +34,7 @@ pub fn constellation_light(
     audio: [f32; 2],
     colors: [Hsla; 3],
     change: f32,
+    radius: Pixels,
 ) -> impl IntoElement {
     CONSTELLATION_LIGHT.fill(
         ShaderInstance::at(time)
@@ -41,7 +42,7 @@ pub fn constellation_light(
             .color(0, colors[0])
             .color(1, colors[1])
             .color(2, colors[2]),
-        Pixels::ZERO,
+        radius,
     )
 }
 

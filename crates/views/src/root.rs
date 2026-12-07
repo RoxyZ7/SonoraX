@@ -1272,6 +1272,28 @@ fn update_focus_for_wake(window: &Window, cx: &mut App) {
     wake.update(cx, |wake, cx| wake.set_focused(focused, cx));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleBarMode {
+    Dock,
+    Overlay,
+    Hidden,
+}
+
+fn title_bar_mode(
+    view: RootView,
+    window_fullscreen: bool,
+    show_sign_in: bool,
+    constellation: bool,
+) -> TitleBarMode {
+    if matches!(view, RootView::Fullscreen) && window_fullscreen && !show_sign_in {
+        TitleBarMode::Hidden
+    } else if matches!(view, RootView::Fullscreen) && !show_sign_in && constellation {
+        TitleBarMode::Overlay
+    } else {
+        TitleBarMode::Dock
+    }
+}
+
 /// How much of the see-through shell underneath has to show while the one over it shows `over`
 /// of itself, so the two let the desktop through exactly as much as one shell alone whose ground
 /// keeps `ground` of the desktop out, and their colours blend in step with `over`. Fading both
@@ -1449,6 +1471,14 @@ impl Render for Root {
         // the page colour under it would only stack a second alpha beneath that and leave a
         // see-through fullscreen reading nearly solid.
         let ambient = matches!(self.view, RootView::Fullscreen) && ambient::shown(cx);
+        let title_bar = title_bar_mode(
+            self.view,
+            window.is_fullscreen(),
+            show_sign_in,
+            self.shells.fullscreen.read(cx).in_constellation(),
+        );
+        let hide_title_bar = title_bar == TitleBarMode::Hidden;
+        let overlay_title_bar = title_bar == TitleBarMode::Overlay;
 
         // The shell enters the way a page enters the workspace. An opaque window fades it
         // under a scrim of the page colour, which leaves the workspace's cached views alone,
@@ -1619,6 +1649,11 @@ impl Render for Root {
             // Its cover draws above the fade and flies down onto the player bar's. Over a
             // see-through workspace it fades out with that workspace's entrance instead.
             .when_some(left, |this, left| {
+                let parting_bar = if self.shells.fullscreen.read(cx).in_constellation() {
+                    Pixels::ZERO
+                } else {
+                    bar
+                };
                 this.child(
                     div()
                         .absolute()
@@ -1632,7 +1667,7 @@ impl Render for Root {
                         })
                         .child(parting(
                             &parted,
-                            bar,
+                            parting_bar,
                             radius,
                             match ambient::shown(cx) {
                                 true => Some(Ground::Field(self.ambient.clone())),
@@ -1641,6 +1676,26 @@ impl Render for Root {
                                 false => grounded.then_some(Ground::Page),
                             },
                             self.shells.fullscreen.clone(),
+                        )),
+                )
+            })
+            // The player fades cleanly under the title bar in windowed Constellation mode while
+            // letting the scene and edge light reach the top edge of the window.
+            .when(overlay_title_bar, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .child(Themed::new(
+                            Theme::dark(),
+                            self.title_bar.clone().cached(
+                                StyleRefinement::default()
+                                    .w_full()
+                                    .h(ui::snapped(theme.metrics.title_bar, window))
+                                    .flex_none(),
+                            ),
                         )),
                 )
             })
@@ -1751,30 +1806,65 @@ impl Render for Root {
             })
             // The bar only changes when it is told to, so a frame drawn for the lyrics or the
             // progress bar replays it rather than building it again.
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    // A see-through workspace's bar paints its own ground, so it fades in with
-                    // the rest of the workspace rather than standing whole under the player
-                    // leaving.
-                    .when(hidden > 0. && grounded, |this| {
-                        this.opacity(stacked(hidden, parted.background.a))
-                    })
-                    .child(
-                        self.title_bar.clone().cached(
-                            StyleRefinement::default()
-                                .w_full()
-                                .h(ui::snapped(theme.metrics.title_bar, window))
-                                .flex_none(),
+            .when(!hide_title_bar && !overlay_title_bar, |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        // A see-through workspace's bar paints its own ground, so it fades in with
+                        // the rest of the workspace rather than standing whole under the player
+                        // leaving.
+                        .when(hidden > 0. && grounded, |this| {
+                            this.opacity(stacked(hidden, parted.background.a))
+                        })
+                        .child(
+                            self.title_bar.clone().cached(
+                                StyleRefinement::default()
+                                    .w_full()
+                                    .h(ui::snapped(theme.metrics.title_bar, window))
+                                    .flex_none(),
+                            ),
                         ),
-                    ),
-            )
+                )
+            })
             .when(!show_sign_in, |this| this.child(shell));
         // A closed menu or dialog fades out here, over everything else in the window.
         let root = root.child(ui::lingers());
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let root = root.child(WindowFrame::new());
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_bar_mode_hides_or_overlays_fullscreen_constellation() {
+        assert_eq!(
+            title_bar_mode(RootView::Fullscreen, true, false, true),
+            TitleBarMode::Hidden
+        );
+        assert_eq!(
+            title_bar_mode(RootView::Fullscreen, true, false, false),
+            TitleBarMode::Hidden
+        );
+        assert_eq!(
+            title_bar_mode(RootView::Fullscreen, false, false, true),
+            TitleBarMode::Overlay
+        );
+        assert_eq!(
+            title_bar_mode(RootView::Fullscreen, false, false, false),
+            TitleBarMode::Dock
+        );
+        assert_eq!(
+            title_bar_mode(RootView::Fullscreen, true, true, true),
+            TitleBarMode::Dock
+        );
+        assert_eq!(
+            title_bar_mode(RootView::Workspace, true, false, true),
+            TitleBarMode::Dock
+        );
     }
 }
