@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.52.1] - 2026-12-07
+
+### Fixed
+
+- Fixed bottom floating Constellation controls overlapping side action buttons (`Sessions` and `Volume`) by widening the floating deck to `SEEK_MAX` and replacing absolute side overlays with a 3-zone flex layout with overflow guards.
+- Fixed OS fullscreen Constellation edge glow (`constellation_light`) being clipped below a top title bar strip by restoring `hide_title_bar` in OS fullscreen, overlaying a dark transparent title bar in windowed Constellation mode, and smoothing corner glow falloff in `constellation-light.wgsl`.
+- Fixed Constellation dark-theme consistency in Light mode across the control pill, seek bar, transport, `deferred` rising volume panel, and concentric bottom-right `leave` button, plus fixed Constellation exit fade jump and small-window (`480x400`) spacing.
+- Restored `field_side()` fractional-DPI sizing in `ambient.rs`, `.blending()` on the `repeat` transport button, and rounded-corner radius forwarding for `constellation_light` on Linux/FreeBSD.
+
 ## [0.52.0] - 2026-12-05
 
 ### Added
@@ -3075,7 +3084,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Initial release: a native Spotify client with playback, an interactive queue, the saved library,
 search, album, playlist, artist and song pages, context menus and adaptive theming.
 
-[unreleased]: https://github.com/RoxyZ7/SonoraX/compare/v0.52.0...HEAD
+[unreleased]: https://github.com/RoxyZ7/SonoraX/compare/v0.52.1...HEAD
+[0.52.1]: https://github.com/RoxyZ7/SonoraX/compare/v0.52.0...v0.52.1
 [0.52.0]: https://github.com/RoxyZ7/SonoraX/compare/v0.51.1...v0.52.0
 [0.51.1]: https://github.com/RoxyZ7/SonoraX/compare/v0.51.0...v0.51.1
 [0.51.0]: https://github.com/RoxyZ7/SonoraX/compare/v0.50.3...v0.51.0
