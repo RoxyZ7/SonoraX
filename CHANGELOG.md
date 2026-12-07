@@ -340,23 +340,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Album covers stay visible while higher-resolution artwork loads, and Sonora cleans up its instance socket on normal exit on Unix.
 - The left sidebar's scrollbar can be dragged and clicked again.
 
-## [0.50.3] - 2026-11-20
-
-### Changed
-
-- Word-synced lyrics are shown ahead of line-synced ones by default again, whichever source has them. Turn Prioritize word-synced lyrics off in Lyrics sources to let the source order decide.
-- The Nix package builds on a Mac without Xcode, and an Apple silicon Mac downloads it from the binary cache instead of compiling it.
-
-### Fixed
-
-- Your YouTube Music library lists every artist you follow, not only the first couple dozen.
-- A queue that mixes your own files with streaming songs plays the song it moves on to, instead of carrying on with an earlier local file while the player sits still.
-- Apple Music songs matched from your own files show up in Library and play again after Apple pulls or stops streaming the catalog version they matched.
-- Two copies of one Apple Music song in your library stay separate songs instead of merging into one.
-- The heart in the player favorites the song playing on another Spotify Connect device, so it no longer saves a song this computer played earlier.
-- When songs of one Navidrome or Subsonic album carry their own covers, the fullscreen player and the system media controls show each song's own cover.
-- The nightly update channel finds new nightly builds again. A nightly installed before November 19 does not see them, so install the latest nightly by hand once.
-
 ## [0.50.2] - 2026-11-18
 
 ### Added
